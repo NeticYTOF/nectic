@@ -5,6 +5,7 @@ import { openDb } from './db.js';
 import { RateLimiter } from './rate-limit.js';
 import { createRelay } from './relay.js';
 import { publishWorkerPing } from './worker-publish.js';
+import { startWorkerReplyLoop } from './worker-reply.js';
 import { handleEvent } from './handler.js';
 import { createReplyServer } from './reply-http.js';
 import { createActionDispatcher } from './actions.js';
@@ -40,6 +41,10 @@ const relay = createRelay({
   client: app.client,
   rateLimiter
 });
+if (config.workerUrl && config.workerToken) {
+  startWorkerReplyLoop({ config, relay, isThreadCurrent });
+}
+
 const userClient = config.userToken ? new WebClient(config.userToken) : undefined;
 const actionDispatcher = createActionDispatcher({ config, client: app.client, userClient });
 

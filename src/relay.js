@@ -127,7 +127,7 @@ export function createRelay({
       if (isThreadCurrent && !(await isThreadCurrent({
         channelId: request.channel_id,
         threadTs: request.thread_ts,
-        messageTs: request.message_ts
+        messageTs: request.ack_ts || request.message_ts
       }))) {
         log('reply_dropped', { request_id: requestId, reason: 'stale' });
         return { kind: 'dropped', reason: 'stale' };
