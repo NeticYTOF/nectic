@@ -11,4 +11,4 @@ tag = "v1"
 new_sqlite_classes = ["Relay"]
 
 [vars]
-LEASE_MS = "600000"
+LEASE_MS = "60000"
