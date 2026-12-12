@@ -43,7 +43,7 @@ test('worker transport posts the acknowledgement first and publishes its ts', as
   assert.equal(result.ackTs, 'ack-1');
 });
 
-test('ntfy transport still publishes before the acknowledgement', async () => {
+test('ntfy transport posts the acknowledgement before publishing', async () => {
   const order = [];
   const relay = createRelay({
     db: fakeDb(),
@@ -61,6 +61,6 @@ test('ntfy transport still publishes before the acknowledgement', async () => {
     context: { threadTs: '1.1' }
   });
 
-  assert.deepEqual(order, ['publish', 'ack']);
+  assert.deepEqual(order, ['ack', 'publish']);
   assert.equal(result.ackTs, 'ack-2');
 });
