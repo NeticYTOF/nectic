@@ -7,6 +7,7 @@ import { createRelay } from './relay.js';
 import { createAckPresence } from './thread.js';
 import { publishWorkerPing } from './worker-publish.js';
 import { startWorkerReplyLoop } from './worker-reply.js';
+import { shouldStartWorkerReplyLoop } from './worker-gate.js';
 import { handleEvent } from './handler.js';
 import { createReplyServer } from './reply-http.js';
 import { createActionDispatcher } from './actions.js';
@@ -34,8 +35,10 @@ const relay = createRelay({
   client: app.client,
   rateLimiter
 });
-if (config.workerUrl && config.workerToken) {
+if (shouldStartWorkerReplyLoop(config)) {
   startWorkerReplyLoop({ config, relay, isAckPresent });
+} else {
+  log('worker_reply_loop_disabled', { reason: config.workerReplyLoopEnabled === false ? 'env' : 'unconfigured' });
 }
 
 const userClient = config.userToken ? new WebClient(config.userToken) : undefined;

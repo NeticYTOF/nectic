@@ -53,6 +53,8 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     pingTransport: env.PING_TRANSPORT === 'worker' ? 'worker' : 'ntfy',
     workerUrl: (env.WORKER_URL || '').replace(/\/+$/, ''),
     workerToken: env.WORKER_TOKEN || '',
+    // WORKER_REPLY_LOOP=off switches the worker reply loop off without editing code.
+    workerReplyLoopEnabled: env.WORKER_REPLY_LOOP !== 'off',
     ackTimeoutMs: Number(env.ACK_TIMEOUT_MS || 300000),
     ackText: env.ACK_TEXT || 'on it - thinking it through...',
     ackExpiredText: env.ACK_EXPIRED_TEXT || 'no answer came back for this one, so nothing to post. ping me again if you still need it.'
