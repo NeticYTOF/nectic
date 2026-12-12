@@ -39,7 +39,7 @@ export async function askModel({
       body: JSON.stringify({
         model: MODEL,
         messages: [{ role: 'user', content: buildPrompt({ personality, context, text }) }],
-        max_tokens: 400,
+        max_tokens: 1200,
         temperature: 0.7
       })
     });

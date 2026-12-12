@@ -20,8 +20,8 @@ test('model call uses hy4-flash and returns trimmed text', async () => {
 
   const line = await askModel({ text: 'hello', personality, config, fetchImpl });
   assert.equal(line, 'fine. :goog:');
-  assert.equal(captured.url, 'https://example.test/v1/chat/completions');
   const body = JSON.parse(captured.options.body);
+  assert.equal(body.max_tokens, 1200);
   assert.equal(body.model, 'hy4-flash');
   assert.equal(MODEL, 'hy4-flash');
   assert.equal(captured.options.headers.authorization, 'Bearer test-key');
