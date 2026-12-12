@@ -76,3 +76,25 @@ test('owner message in a tracked thread routes to the same thread', async () => 
     assert.equal(s.escalations[1].event.text, 'follow-up');
   } finally { s.close(); }
 });
+
+test('bare word nectic, no mention, starts a request', async () => {
+  const s = setup();
+  try {
+    const result = await handleEvent({
+      event: { user: 'U_OTHER', channel: 'C1', ts: '9.9', text: 'hey NECTIC what do you think' },
+      deps: s.deps
+    });
+    assert.equal(result.kind, 'escalation');
+    assert.equal(s.escalations.length, 1);
+  } finally { s.close(); }
+});
+
+test('mention plus the word nectic is one request, not two', async () => {
+  const s = setup();
+  try {
+    const ev = { user: 'U_OWNER', channel: 'C1', ts: '8.8', text: '<@U_BOT> nectic can you' };
+    assert.equal((await handleEvent({ event: ev, deps: s.deps })).kind, 'escalation');
+    assert.equal((await handleEvent({ event: ev, deps: s.deps })).kind, 'duplicate');
+    assert.equal(s.escalations.length, 1);
+  } finally { s.close(); }
+});

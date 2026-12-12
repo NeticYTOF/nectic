@@ -12,6 +12,8 @@ function setup() {
   const clock = { t: 1000 };
   const published = [];
   const posted = [];
+  const updated = [];
+  let ackSeq = 0;
   const config = {
     ownerUserId: 'U_OWNER',
     workspace: 'W1',
@@ -23,12 +25,15 @@ function setup() {
   const relay = createRelay({
     db,
     config,
-    client: { chat: { postMessage: async (message) => posted.push(message) } },
+    client: { chat: {
+      postMessage: async (message) => { posted.push(message); return { ok: true, ts: 'ack-' + (++ackSeq) }; },
+      update: async (message) => { updated.push(message); return { ok: true }; }
+    } },
     rateLimiter: { allowPublish: () => true },
     publish: async ({ payload }) => { published.push(payload); return { latencyMs: 287 }; },
     now: () => clock.t
   });
-  return { db, relay, config, published, posted, clock, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { db, relay, config, published, posted, updated, clock, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 const event = { user: 'U_OWNER', channel: 'C1', ts: '1.1', text: 'exact message\nsecond line' };
@@ -66,7 +71,8 @@ test('matching reply is posted verbatim with measured latency', async () => {
     });
     assert.equal(result.kind, 'reply');
     assert.equal(result.latencyMs, 287);
-    assert.deepEqual(s.posted, [{ channel: 'C1', thread_ts: '1.1', text: '  reply *verbatim* :goog:  ' }]);
+    assert.deepEqual(s.posted, [{ channel: 'C1', thread_ts: '1.1', text: 'on it - thinking it through...' }]);
+    assert.deepEqual(s.updated, [{ channel: 'C1', ts: 'ack-1', text: '  reply *verbatim* :goog:  ' }]);
     assert.equal(s.db.getPingRequest(ping.requestId).status, 'delivered');
   } finally { s.close(); }
 });
@@ -81,11 +87,41 @@ test('wrong secret, wrong sender, unknown id, duplicate and stale replies are dr
     assert.equal((await s.relay.postReply({ ...base, from: 'someone@example.com' })).reason, 'from');
     assert.equal((await s.relay.postReply({ ...base, requestId: 'nope' })).reason, 'request');
     assert.equal((await s.relay.postReply({ ...base, isThreadCurrent: async () => false })).reason, 'stale');
-    assert.equal(s.posted.length, 0);
+    assert.equal(s.updated.length, 0);
 
     assert.equal((await s.relay.postReply({ ...base, messageId: 'm1' })).kind, 'reply');
     const second = await s.relay.publishEscalation({ event: { ...event, ts: '2.2' }, context: { threadTs: '2.2' } });
     assert.equal((await s.relay.postReply({ ...base, requestId: second.requestId, messageId: 'm1' })).reason, 'duplicate');
+    assert.equal(s.updated.length, 1);
+  } finally { s.close(); }
+});
+
+test('one message per request: the acknowledgement is edited into the reply', async () => {
+  const s = setup();
+  try {
+    const ping = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    assert.equal(ping.ackTs, 'ack-1');
     assert.equal(s.posted.length, 1);
+    assert.equal(s.db.getPingRequest(ping.requestId).ack_ts, 'ack-1');
+    const reply = await s.relay.postReply({
+      requestId: ping.requestId, text: 'the answer', secret: 's3cr3t', from: 'receiver@example.com'
+    });
+    assert.equal(reply.edited, true);
+    assert.equal(s.posted.length, 1);
+    assert.deepEqual(s.updated, [{ channel: 'C1', ts: 'ack-1', text: 'the answer' }]);
+  } finally { s.close(); }
+});
+
+test('unanswered request turns the acknowledgement into an honest line after the window', async () => {
+  const s = setup();
+  try {
+    const ping = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    await s.relay.expireStale();
+    assert.equal(s.updated.length, 0);
+    s.clock.t += 300001;
+    await s.relay.expireStale();
+    assert.equal(s.updated.length, 1);
+    assert.equal(s.updated[0].ts, 'ack-1');
+    assert.equal(s.db.getPingRequest(ping.requestId).status, 'expired');
   } finally { s.close(); }
 });

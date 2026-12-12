@@ -50,7 +50,12 @@ async function onEvent({ event }) {
 }
 
 app.event('app_mention', onEvent);
-app.event('message.im', onEvent);
+// Bolt rejects 'message.im' as an event name; 'message' delivers the same DM events
+// (Slack only sends message.im here), so filter on channel_type instead.
+app.event('message', async ({ event }) => {
+  if (event.channel_type !== 'im') return;
+  await onEvent({ event });
+});
 
 async function pollTrackedThreads() {
   for (const row of db.getThreads()) {
@@ -76,6 +81,11 @@ async function pollTrackedThreads() {
 const pollTimer = setInterval(pollTrackedThreads, config.threadPollMs);
 pollTimer.unref();
 
+const ackTimer = setInterval(() => {
+  relay.expireStale().catch(() => log('ack_expire_error', {}));
+}, 30000);
+ackTimer.unref();
+
 const replyServer = createReplyServer({
   relay,
   actionDispatcher,
@@ -93,6 +103,7 @@ log('nectic_started', { events: 'app_mention,message.im' });
 
 function shutdown() {
   clearInterval(pollTimer);
+  clearInterval(ackTimer);
   replyServer.close();
   db.close();
   process.exit(0);

@@ -1,0 +1,31 @@
+[2026-12-12T11:28:14+00:00] nectic starting
+(node:233555) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"ts":"2026-12-12T11:28:16.280Z","event":"nectic_started","events":"app_mention,message.im"}
+{"ts":"2026-12-12T11:28:33.177Z","event":"action_result","action":"team_info","ok":true,"code":""}
+{"ts":"2026-12-12T11:28:33.421Z","event":"action_result","action":"dnd_set_snooze","ok":false,"code":"slack_api_error"}
+[2026-12-12T11:28:53+00:00] nectic exited code=137; restart in 5s
+[2026-12-12T11:28:58+00:00] nectic starting
+(node:233746) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"ts":"2026-12-12T11:29:00.301Z","event":"nectic_started","events":"app_mention,message.im"}
+[2026-12-12T11:30:01+00:00] nectic starting
+(node:233930) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"ts":"2026-12-12T11:30:03.305Z","event":"nectic_started","events":"app_mention,message.im"}
+{"ts":"2026-12-12T11:30:31.244Z","event":"ping_published","request_id":"13789a3d-baac-4eca-8ec9-1b2e2e29231f","ms":583}
+{"ts":"2026-12-12T11:30:57.517Z","event":"reply_posted","request_id":"13789a3d-baac-4eca-8ec9-1b2e2e29231f","ms":27266}
+{"ts":"2026-12-12T11:31:02.688Z","event":"event_skipped","kind":"ignored","reason":"incomplete_event"}
+[2026-12-12T11:31:08+00:00] nectic exited code=137; restart in 5s
+[2026-12-12T11:31:13+00:00] nectic starting
+(node:234266) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"ts":"2026-12-12T11:31:15.359Z","event":"nectic_started","events":"app_mention,message.im"}
+{"ts":"2026-12-12T11:31:19.113Z","event":"action_result","action":"team_info","ok":true,"code":""}
+{"ts":"2026-12-12T11:31:38.174Z","event":"reply_posted","request_id":"95cfcf04-0d43-4015-9c2b-ad7a2b2cc134","ms":1038}
+{"ts":"2026-12-12T11:31:45.017Z","event":"event_skipped","kind":"ignored","reason":"incomplete_event"}
+[2026-12-12T11:35:46+00:00] nectic exited code=137; restart in 5s
+[2026-12-12T11:35:51+00:00] nectic starting
+(node:235392) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"ts":"2026-12-12T11:35:53.722Z","event":"nectic_started","events":"app_mention,message.im"}

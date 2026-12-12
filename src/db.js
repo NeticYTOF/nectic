@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS ping_requests (
   question TEXT NOT NULL,
   sent_at INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
+  ack_ts TEXT,
   round_trip_ms INTEGER,
   publish_ms INTEGER
 );
@@ -41,6 +42,7 @@ export function openDb(file = 'data/nectic.db') {
   const columns = db.prepare('PRAGMA table_info(ping_requests)').all().map((row) => row.name);
   if (!columns.includes('message_ts')) db.exec('ALTER TABLE ping_requests ADD COLUMN message_ts TEXT');
   if (!columns.includes('publish_ms')) db.exec('ALTER TABLE ping_requests ADD COLUMN publish_ms INTEGER');
+  if (!columns.includes('ack_ts')) db.exec('ALTER TABLE ping_requests ADD COLUMN ack_ts TEXT');
 
   const stmts = {
     processedGet: db.prepare('SELECT 1 FROM processed WHERE channel_id = ? AND ts = ?'),
@@ -57,6 +59,9 @@ export function openDb(file = 'data/nectic.db') {
     pingGet: db.prepare('SELECT * FROM ping_requests WHERE request_id = ?'),
     pingPublished: db.prepare('UPDATE ping_requests SET publish_ms = ? WHERE request_id = ?'),
     pingDone: db.prepare("UPDATE ping_requests SET status = 'delivered', round_trip_ms = ? WHERE request_id = ?"),
+    pingAck: db.prepare('UPDATE ping_requests SET ack_ts = ? WHERE request_id = ?'),
+    pingExpire: db.prepare("UPDATE ping_requests SET status = 'expired' WHERE request_id = ?"),
+    pingStale: db.prepare("SELECT * FROM ping_requests WHERE status = 'open' AND ack_ts IS NOT NULL AND ack_ts != '' AND sent_at < ?"),
     mailSeen: db.prepare('INSERT OR IGNORE INTO mail_seen (message_id, received_at) VALUES (?, ?)')
   };
 
@@ -75,6 +80,9 @@ export function openDb(file = 'data/nectic.db') {
     getPingRequest: (requestId) => stmts.pingGet.get(requestId),
     markPingDelivered: (requestId, latencyMs) => stmts.pingDone.run(latencyMs, requestId),
     markPingPublished: (requestId, latencyMs) => stmts.pingPublished.run(latencyMs, requestId),
+    markAckPosted: (requestId, ackTs) => stmts.pingAck.run(ackTs, requestId),
+    markPingExpired: (requestId) => stmts.pingExpire.run(requestId),
+    getStaleOpenPings: (cutoffMs) => stmts.pingStale.all(cutoffMs),
     markMailSeen: (messageId) => stmts.mailSeen.run(messageId, Date.now()).changes > 0
   };
 }

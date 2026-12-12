@@ -46,6 +46,9 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
       perChannel: Number(env.CHANNEL_CALLS_PER_MINUTE || 20),
       perPublish: Number(env.PUBLISH_CALLS_PER_MINUTE || 20)
     }),
-    threadPollMs: Number(env.THREAD_POLL_MS || 30000)
+    threadPollMs: Number(env.THREAD_POLL_MS || 30000),
+    ackTimeoutMs: Number(env.ACK_TIMEOUT_MS || 300000),
+    ackText: env.ACK_TEXT || 'on it - thinking it through...',
+    ackExpiredText: env.ACK_EXPIRED_TEXT || 'no answer came back for this one, so nothing to post. ping me again if you still need it.'
   });
 }
