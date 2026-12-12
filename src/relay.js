@@ -43,13 +43,34 @@ export function createRelay({
         text: event.text
       });
 
+      // The worker carries the acknowledgement ts so the reply edits that message in
+      // place, and the thinking line is on screen before the ping leaves the box.
+      let ackTs = '';
+      if (config.pingTransport === 'worker') {
+        try {
+          const ack = await client.chat.postMessage({
+            channel: event.channel,
+            thread_ts: threadTs,
+            text: config.ackText || 'on it - thinking it through...'
+          });
+          ackTs = (ack && ack.ts) || '';
+          if (ackTs) db.markAckPosted(requestId, ackTs);
+          log('ack_posted', { request_id: requestId, ms: now() - sentAt, ack_ts: ackTs });
+        } catch {
+          log('ack_failed', { request_id: requestId });
+        }
+        payload.ack_ts = ackTs;
+      }
+
       const { latencyMs } = await publish({ payload, config, now });
       db.markPingPublished(requestId, latencyMs);
       log('ping_published', { request_id: requestId, ms: latencyMs });
 
       // One visible message per request: post a short acknowledgement now and edit it
       // in place when the reply arrives, so the thread never gets a second bubble.
-      let ackTs = '';
+      if (config.pingTransport === 'worker') {
+        return { kind: 'escalation', requestId, publishMs: latencyMs, ackTs };
+      }
       try {
         const ack = await client.chat.postMessage({
           channel: event.channel,

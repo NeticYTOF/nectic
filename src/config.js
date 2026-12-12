@@ -17,6 +17,9 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
   const required = requireSlack ? [...REQUIRED_CORE, ...REQUIRED_SLACK] : REQUIRED_CORE;
   const missing = required.filter((key) => isPlaceholder(env[key]));
   if (missing.length) throw new Error('Missing or placeholder config keys: ' + missing.join(', '));
+  if (env.PING_TRANSPORT === 'worker' && (isPlaceholder(env.WORKER_URL) || isPlaceholder(env.WORKER_TOKEN))) {
+    throw new Error('PING_TRANSPORT=worker requires WORKER_URL and WORKER_TOKEN');
+  }
 
   return Object.freeze({
     slackBotToken: env.SLACK_BOT_TOKEN,
@@ -47,6 +50,9 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
       perPublish: Number(env.PUBLISH_CALLS_PER_MINUTE || 20)
     }),
     threadPollMs: Number(env.THREAD_POLL_MS || 30000),
+    pingTransport: env.PING_TRANSPORT === 'worker' ? 'worker' : 'ntfy',
+    workerUrl: (env.WORKER_URL || '').replace(/\/+$/, ''),
+    workerToken: env.WORKER_TOKEN || '',
     ackTimeoutMs: Number(env.ACK_TIMEOUT_MS || 300000),
     ackText: env.ACK_TEXT || 'on it - thinking it through...',
     ackExpiredText: env.ACK_EXPIRED_TEXT || 'no answer came back for this one, so nothing to post. ping me again if you still need it.'

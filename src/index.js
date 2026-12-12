@@ -4,6 +4,7 @@ import { loadConfig } from './config.js';
 import { openDb } from './db.js';
 import { RateLimiter } from './rate-limit.js';
 import { createRelay } from './relay.js';
+import { publishWorkerPing } from './worker-publish.js';
 import { handleEvent } from './handler.js';
 import { createReplyServer } from './reply-http.js';
 import { createActionDispatcher } from './actions.js';
