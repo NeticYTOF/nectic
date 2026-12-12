@@ -10,14 +10,13 @@ export function createWaitLoop({
   fetchImpl = fetch,
   log = () => {},
   now = () => Date.now(),
-  random = Math.random,
-  backoffStartMs = 1000
+  random = Math.random
 } = {}) {
   const openAt = Math.max(1, holdMs - overlapMs);
   let pending = null;
   let inFlight = 0;
   let stopped = false;
-  let backoff = backoffStartMs;
+  let backoff = 1000;
 
   function clearTimers() {
     if (pending) clearTimeout(pending);
@@ -45,14 +44,14 @@ export function createWaitLoop({
       return fail('network', error);
     }
     if (response.status === 204) {
-      backoff = backoffStartMs;
+      backoff = 1000;
       log('wait_empty', { ms: now() - started });
       return { kind: 'empty' };
     }
     if (response.status !== 200) {
       return fail('status', new Error('wait failed with status ' + response.status));
     }
-    backoff = backoffStartMs;
+    backoff = 1000;
     const body = await response.json();
     const item = body && body.item;
     if (!item) return { kind: 'empty' };

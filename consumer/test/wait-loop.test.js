@@ -53,14 +53,13 @@ test('backs off and grows the delay on repeated failures', async () => {
     log: (event, fields) => {
       if (event === 'wait_error') retries.push(fields.retry_in_ms);
     },
-    random: () => 0,
-    backoffStartMs: 20
+    random: () => 0
   });
   loop.start();
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await new Promise((resolve) => setTimeout(resolve, 3400));
   loop.stop();
   assert.ok(retries.length >= 3, 'expected at least three retries, saw ' + retries.length);
-  assert.equal(retries[0], 20);
+  assert.equal(retries[0], 1000);
   assert.ok(retries[1] > retries[0]);
   assert.ok(retries[2] > retries[1]);
 });
