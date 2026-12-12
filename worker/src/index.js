@@ -126,6 +126,13 @@ export class Relay {
       return json(200, { ok: true });
     }
 
+    if (path === '/purge') {
+      // Real requests are UUIDs from randomUUID. Anything else is test traffic.
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const removed = this.core.purge((item) => !uuid.test(item.request_id));
+      await this.flush();
+      return json(200, { ok: true, removed });
+    }
     if (path === '/debug') {
       const snapshot = this.core.snapshot();
       return json(200, { items: snapshot.items.length, queues: snapshot.queues, waiters: this.waiters.size });
@@ -156,7 +163,7 @@ export default {
     }
     const url = new URL(request.url);
     if (url.pathname === '/health') return json(200, { ok: true, now: Date.now() });
-    if (!['/publish', '/wait', '/reply', '/debug'].includes(url.pathname)) {
+    if (!['/publish', '/wait', '/reply', '/debug', '/purge'].includes(url.pathname)) {
       return json(404, { ok: false, error: 'not_found' });
     }
     return env.RELAY.get(env.RELAY.idFromName('relay')).fetch(request);

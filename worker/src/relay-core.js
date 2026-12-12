@@ -102,23 +102,49 @@ export function createRelayCore({
     sweepLeases();
     const queue = queueFor(topic);
     const current = now();
+    const deferred = [];
+    let picked = null;
     while (queue.length) {
       const key = queue.shift();
       const item = state.items.get(key);
       if (!item || item.replied) continue;
-      if (item.leased && item.lease_until > current) continue;
-      item.leased = true;
-      item.lease_until = current + leaseMs;
-      save();
-      const { request_id, channel, thread_ts, requester, text, ack_ts, received_at } = item;
-      const result = channel === undefined
-        ? { request_id, text, received_at }
-        : { request_id, channel, thread_ts, requester, text, ack_ts };
-      return { ok: true, item: result };
+      if (item.leased && item.lease_until > current) {
+        // Still out with someone else. Do not block the queue behind it: hold it
+        // back and put it at the tail so everything else can move.
+        deferred.push(key);
+        continue;
+      }
+      picked = item;
+      break;
     }
-    return { ok: false, error: 'empty' };
+    for (const key of deferred) queue.push(key);
+    if (deferred.length) save();
+    if (!picked) return { ok: false, error: 'empty' };
+
+    picked.leased = true;
+    picked.lease_until = current + leaseMs;
+    save();
+    const { request_id, channel, thread_ts, requester, text, ack_ts, received_at } = picked;
+    const result = channel === undefined
+      ? { request_id, text, received_at }
+      : { request_id, channel, thread_ts, requester, text, ack_ts };
+    return { ok: true, item: result };
   }
 
+  function purge(shouldDrop) {
+    let removed = 0;
+    for (const [key, item] of [...state.items.entries()]) {
+      if (shouldDrop(item)) {
+        state.items.delete(key);
+        removed += 1;
+      }
+    }
+    for (const [topic, ids] of [...state.queues.entries()]) {
+      state.queues.set(topic, ids.filter((id) => state.items.has(id)));
+    }
+    if (removed) save();
+    return removed;
+  }
   function reply(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
         typeof input.request_id !== 'string' || typeof input.text !== 'string' ||
@@ -159,5 +185,5 @@ export function createRelayCore({
     return times.length ? Math.min(...times) : null;
   }
 
-  return { publish, pop, reply, push, sweepLeases, snapshot, nextLeaseExpiry };
+  return { publish, pop, reply, push, sweepLeases, purge, snapshot, nextLeaseExpiry };
 }
