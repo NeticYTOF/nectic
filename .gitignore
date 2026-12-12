@@ -1,0 +1,21 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Runtime data
+node_modules/
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Build and test output
+dist/
+coverage/
+logs/
+
+# Editor/OS noise
+.DS_Store
+.idea/
+.vscode/
