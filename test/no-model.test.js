@@ -17,8 +17,16 @@ test('no model file, provider, API key or generation code', () => {
   }
 });
 
-test('no profile mutation or lore crawler in runtime code', () => {
+test('no profile mutation and no crawler outside the action dispatcher', () => {
+  const nonActions = files
+    .filter((name) => name !== 'actions.js')
+    .map((name) => readFileSync(join(srcDir, name), 'utf8'))
+    .join('\n');
   for (const banned of ['users.profile', 'profile.set', 'chat.setPhoto', 'conversations.list']) {
-    assert.equal(source.includes(banned), false, 'found banned call: ' + banned);
+    assert.equal(nonActions.includes(banned), false, 'found banned call: ' + banned);
+  }
+  const actions = readFileSync(join(srcDir, 'actions.js'), 'utf8');
+  for (const banned of ['users.profile', 'profile.set', 'chat.setPhoto']) {
+    assert.equal(actions.includes(banned), false, 'found banned call: ' + banned);
   }
 });

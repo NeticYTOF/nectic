@@ -5,7 +5,7 @@ import { RateLimiter } from './rate-limit.js';
 import { createRelay } from './relay.js';
 import { handleEvent } from './handler.js';
 import { createReplyServer } from './reply-http.js';
-import { createEmailRelay } from './email-relay.js';
+import { createActionDispatcher } from './actions.js';
 import { log } from './log.js';
 
 const config = loadConfig();
@@ -38,6 +38,7 @@ const relay = createRelay({
   client: app.client,
   rateLimiter
 });
+const actionDispatcher = createActionDispatcher({ config, client: app.client });
 
 const deps = { config, db, rateLimiter, relay };
 
@@ -75,6 +76,7 @@ pollTimer.unref();
 
 const replyServer = createReplyServer({
   relay,
+  actionDispatcher,
   isThreadCurrent,
   port: Number(process.env.REPLY_HTTP_PORT || 8787)
 });

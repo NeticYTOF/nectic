@@ -1,14 +1,9 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isOwner } from './gates.js';
+import { sameSecret } from './auth.js';
 import { buildPingPayload, publishPing } from './ntfy.js';
 import { log } from './log.js';
 
-function sameSecret(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
-}
 
 export function assertOwner(userId, config) {
   if (!isOwner(userId, config.ownerUserId)) throw new Error('Gate 2: owner check failed');
