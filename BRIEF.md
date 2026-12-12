@@ -17,7 +17,7 @@ Keep `New Text Document.md` in the repo as the personality voice reference for r
 ## Relay gates
 
 GATE 1, routing: anyone may trigger escalation by addressing Nectic. Since Nectic has no AI of its own, it does not create replies; the owner supplies the reply through the receiving side. Messages not addressed to Nectic are ignored.
-GATE 2, action: only the owner's Slack user id may trigger actions, tool use, lore, or file work. Enforce the owner check in code before any such action. A non-owner message may be escalated only when addressed to Nectic; it can never trigger any action beyond that relay. There is no model call in either gate.
+GATE 2, action: only the owner may invoke an explicit action through the authenticated owner-side relay. Enforce owner authentication in code before every action and validate each action's structured arguments. A non-owner message may be escalated only when addressed to Nectic; it can never trigger an action. Actions happen only on the owner's explicit instruction, never because Nectic decides they are useful. There is no model call in either gate.
 
 ## Triggering
 
@@ -34,6 +34,12 @@ Do not implement `model.js`, an AI provider, model credentials, API keys for a m
 - The topic is randomly generated, unguessable, and stored only in `.env`. Never print it in public or commit it.
 - The owner's receiving side handles the ping. Nectic publishes and then waits for the matching reply; validate the reply against the stored request id and thread before posting it verbatim.
 - The owner's receiver has already confirmed a test publish landed in 287 ms.
+
+## Owner-invoked Slack actions
+
+Expose a deterministic Slack action surface that the owner can invoke through the authenticated relay. Nectic has no AI and does not infer, select, or initiate actions. Accept only explicit, structured action requests from the authenticated owner-side receiver; do not interpret arbitrary Slack message text as a command. Enforce owner authentication in code at the action dispatcher and before each Slack API call. Non-owner messages, including addressed messages, can never invoke these actions. Validate required arguments, reject unknown actions and malformed requests, and return clear errors to the owner-side receiver without leaking credentials.
+
+At minimum, implement: read channel history; search messages; post a message; reply in a thread; add a reaction; upload a file; set a channel topic; look up a user; list channels; and pin a message. Use least-privilege Slack scopes, handle API errors and rate limits, and never use message content to construct shell commands or code. Tests must prove owner-only gating for every action and verify arguments are passed without mutation or inference.
 
 ## Email relay
 
@@ -52,15 +58,16 @@ All secrets in `.env`, gitignored. Before each push, inspect `git log -p` for cr
 
 ## Development
 
-Single agent, no subagents. One visible thread. Build it yourself and report the work.
+Single agent, no subagents. One visible thread. Build it yourself and report the work. Treat this as a finished tool, not a prototype: handle errors cleanly, leave no TODOs in shipped paths, provide a README another developer can follow to configure and run it, and include tests for the gates, relay lifecycle, and owner-only Slack action surface. `npm audit` must be clean and the complete test suite must pass.
 
 ## Acceptance
 
 1. An owner mention routes a ping and stores its channel/thread/request ids.
 2. A non-owner message not addressed to Nectic is ignored.
-3. A non-owner message addressed to Nectic never publishes or causes an action.
+3. A non-owner message addressed to Nectic may be escalated to the owner, but never publishes an action or causes any other effect.
 4. An owner message in an allowed thread routes its exact message text as the escalation.
 5. A matching receiver reply is posted verbatim into the correct thread; wrong, duplicate, or stale replies are dropped.
 6. No model/provider call is made by Nectic.
 7. No profile picture or description is set.
-8. `npm audit` is clean and tests pass.
+8. All listed Slack actions require an authenticated explicit owner instruction; non-owners cannot invoke them.
+9. The README supports setup and operation, shipped paths have no TODOs, errors are handled cleanly, `npm audit` is clean, and tests pass.

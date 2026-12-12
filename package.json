@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test",
-    "audit": "npm audit --audit-level=low"
+    "audit": "npm audit --audit-level=low",
+    "check:5m": "node scripts/build-check.mjs"
   },
   "dependencies": {
     "@slack/bolt": "^5.2.0",
