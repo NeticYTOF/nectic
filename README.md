@@ -1,75 +1,72 @@
-# Nectic
+# nectic
 
-Deterministic Slack relay for Netic. Socket Mode, no public URL. Nectic has **no AI**: no model, provider, model key, prompt, or generated/rewritten/summarized replies. `New Text Document.md` is a voice reference for the owner's receiver only; runtime code never reads it.
+some ting that lives in slack and chats back idk
 
-## Setup
+a small slack bot for netic because apparently regular slack bots werent enough.
 
-1. `npm install`
-2. Copy `.env.example` to `.env` and fill Slack bot/app tokens, bot/owner user ids, random `NTFY_TOPIC`, and `RELAY_SHARED_SECRET`. Never commit `.env`.
-3. Slack app: Socket Mode on, subscribe only to `app_mention` and `message.im`; never `message.channels`.
-4. Add the least-privilege scopes below. Include **`canvases:read` and `canvases:write`**.
-5. `npm start`
+mention it or dm it and it replies right in the thread. chat with it all you want. but only the owner can make it actually do stuff.
 
-Checks: `npm test`, `npm run audit`, `npm run check:5m` (runs both immediately and every five minutes).
+## what it does
 
-## Relay
+- replies in the thread when you mention it or dm it. once its in a thread it keeps following it, so you dont have to mention it every time. messages it isnt part of get ignored.
+- you can just chat with it. say hi, ask it things, see what happens.
+- owner only actions. post messages, react, pin, manage channels, canvases and reminders, and a bunch more. only the owner can ask for those.
+- chatting never counts as a command. talking to it doesnt unlock anything.
 
-Addressed messages escalate to `https://ntfy.sh/<secret-topic>` with request id, channel id, `thread_ts`, requester id, and exact message text. The receiver posts to `POST /reply` with `x-nectic-secret` and `{request_id, text, from, message_id}`; Nectic posts that text verbatim to the stored thread. Unaddressed messages are ignored. Wrong secret/sender, duplicate, unknown, or stale replies are dropped.
+## how it works n shit
 
-## Owner actions
+1. you mention nectic or dm it in slack
+2. it acknowledges right away so you know it got it
+3. it looks at the original thread for context
+4. that first acknowledgement message gets edited into the actual reply
+5. any follow ups land in the same thread
 
-`POST http://127.0.0.1:<REPLY_HTTP_PORT>/action`
-Header: `x-nectic-secret: <RELAY_SHARED_SECRET>`
-Body: `{ "actor_user_id": "<OWNER_SLACK_USER_ID>", "action": "<name>", "args": { ... } }`
+thats the feel of it. heres what the code does.
 
-Owner auth is checked in the dispatcher and again before every Slack API call. Each action has its own allowlisted schema; unknown keys, wrong types, missing fields, and unknown actions are rejected. No message text is interpreted as a command and no action is selected autonomously.
+## the code behind it
 
-Success `200 {ok:true,data}`. Errors: `401` invalid secret, `403` non-owner, `400` invalid action/arguments, `429` rate limit, `502` other Slack error. Error bodies contain only a code and generic message.
+its plain node, bolt for slack in socket mode, sqlite for memory. all of this is read straight from the source.
 
-### Exposed methods (62 when a user token is configured; 61 without search)
+**the event handler** ([`src/handler.js`](src/handler.js))
 
-| Resource | Actions |
-| --- | --- |
-| conversations | `conversations_list`, `conversations_history`, `conversations_replies`, `conversations_members`, `conversations_info`, `conversations_join`, `conversations_leave`, `conversations_invite`, `conversations_rename`, `conversations_set_topic`, `conversations_set_purpose`, `conversations_archive`, `conversations_open` |
-| chat | `chat_post_message`, `chat_update_message`, `chat_delete_message`, `chat_schedule_message`, `chat_list_scheduled_messages`, `chat_delete_scheduled_message` |
-| reactions | `reactions_add`, `reactions_remove`, `reactions_get` |
-| files | `files_list`, `files_info`, `files_delete`, `files_comments_add`, `files_comments_edit`, `files_comments_delete` |
-| pins | `pins_add`, `pins_remove`, `pins_list` |
-| bookmarks | `bookmarks_list`, `bookmarks_add`, `bookmarks_remove` |
-| usergroups | `usergroups_list`, `usergroups_create`, `usergroups_update`, `usergroups_members` |
-| users | `users_list`, `users_info`, `users_profile_get`, `users_profile_set`, `users_presence` |
-| emoji | `emoji_list` |
-| reminders | `reminders_add`, `reminders_list`, `reminders_delete` |
-| dnd | `dnd_info`, `dnd_set_snooze` |
-| team | `team_info` |
-| canvases | `canvases_create`, `canvases_edit_insert_at_start`, `canvases_edit_insert_at_end`, `canvases_edit_insert_before`, `canvases_edit_insert_after`, `canvases_edit_replace`, `canvases_edit_delete_section`, `canvases_edit_rename`, `canvases_delete`, `canvases_access_set`, `canvases_sections_lookup` |
-| search | `search_messages` — only when `SLACK_USER_TOKEN` is set |
+every mention and every dm goes through `handleEvent`. it skips its own messages, skips anything it already saw (a processed table keyed by channel and message ts) and skips anything not addressed to it, unless the message is in a thread its already tracking. then it checks a rate limit, starts tracking the thread and hands the event to the relay.
 
-### Scopes
+**threads and pending replies** ([`src/db.js`](src/db.js))
 
-| Resource | Bot scopes |
-| --- | --- |
-| conversations | `channels:read`, `channels:history`, `channels:join`, `channels:manage`; add `groups:read`, `groups:history`, `im:read`, `im:history`, `mpim:read`, `mpim:history` as needed |
-| chat | `chat:write` |
-| reactions | `reactions:read`, `reactions:write` |
-| files | `files:read`, `files:write` |
-| pins | `pins:read`, `pins:write` |
-| bookmarks | `bookmarks:read`, `bookmarks:write` |
-| usergroups | `usergroups:read`, `usergroups:write` |
-| users | `users:read`, `users.profile:read`, `users.profile:write` |
-| emoji | `emoji:read` |
-| reminders | `reminders:read`, `reminders:write` |
-| dnd | `dnd:read`, `dnd:write` |
-| team | `team:read` |
-| canvases | `canvases:read`, `canvases:write` |
-| search | none on the bot token; user token needs `search:read` |
+two tables do the remembering. `threads` is every thread its following, keyed by channel and thread ts. `ping_requests` is one row per message that needs an answer: who asked, which channel and thread, the original message, the ts of the acknowledgement it posted, and a status that starts as `open` and ends as `delivered` or `expired`. a reply only lands if it matches an open row.
 
-### Token caveats
+**sending the slack update** ([`src/relay.js`](src/relay.js), [`src/thread.js`](src/thread.js))
 
-- `SLACK_BOT_TOKEN` (`xoxb`) is used for every action except search.
-- `SLACK_USER_TOKEN` (`xoxp`) is optional and stored only in `.env`. It is used **only** for `search_messages`; the bot token cannot call search. With no user token, search is absent from the action list and returns `user_token_required`.
-- Canvas writes use the bot token where Slack grants that token write access. `canvas_not_found` is reported as `permission_not_found`; Nectic never broadens scope or retries with another token.
-- `canvases_access_set` requires `confirm_owner_instruction: true` and exactly one of `channel_ids` or `user_ids`. It is called only from that explicit owner instruction.
-- `users_profile_set` is an explicit owner action for a specified user. Nectic never sets its own profile picture or description.
+1. it posts the acknowledgement in the thread first and saves its ts on the request row
+2. it passes the message on to whoever answers
+3. when a reply comes back for an open request, it checks the acknowledgement is still in the thread
+4. part one of the reply goes in with `chat.update` on the acknowledgement, so you see one message change instead of two bubbles
+5. any further parts go out with `chat.postMessage` in the same thread, in order
+6. the row flips to `delivered`. if nothing comes back before the timeout, the acknowledgement gets edited to say there was no answer and the row flips to `expired`
 
-Deliberate API exclusions are in `docs/slack-coverage.md`. No shell, `eval`, or template string built from message text. Logs contain no tokens or message bodies. Email relay stays disabled via `EMAIL_RELAY_ENABLED=false`.
+duplicates and stale replies are dropped instead of posted.
+
+**owner actions** ([`src/actions.js`](src/actions.js))
+
+anything beyond replying goes through a separate path that checks the owner id before every action. the code has actions for conversations, chat, reactions, files, pins, bookmarks, usergroups, users, emoji, reminders, dnd, team and canvases, plus search when a user token is set up. chatting never gets there.
+
+this is what the code does when its running. whether the bot is live right now is a different question.
+
+## steps to test
+
+pick one. heads up, neither route has been tested yet so expect some rough edges.
+
+**setup instinct urself**
+
+1. get instinct set up for yourself
+2. connect your slack
+3. add nectic to a channel and mention it, or dm it
+4. see what comes back in the thread
+
+**just test it out**
+
+go to [#C0CSV2UB9AL](https://slack.com/app_redirect?channel=C0CSV2UB9AL) and say something to it. you need access to the workspace for the link to open. its also the demo link for the phantom project so you get two things in one.
+
+---
+
+100% ai
