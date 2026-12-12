@@ -1,4 +1,5 @@
 import { App } from '@slack/bolt';
+import { WebClient } from '@slack/web-api';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
 import { RateLimiter } from './rate-limit.js';
@@ -38,7 +39,8 @@ const relay = createRelay({
   client: app.client,
   rateLimiter
 });
-const actionDispatcher = createActionDispatcher({ config, client: app.client });
+const userClient = config.userToken ? new WebClient(config.userToken) : undefined;
+const actionDispatcher = createActionDispatcher({ config, client: app.client, userClient });
 
 const deps = { config, db, rateLimiter, relay };
 

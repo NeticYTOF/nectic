@@ -21,6 +21,7 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
   return Object.freeze({
     slackBotToken: env.SLACK_BOT_TOKEN,
     slackAppToken: env.SLACK_APP_TOKEN,
+    userToken: env.SLACK_USER_TOKEN || '',
     botUserId: env.SLACK_BOT_USER_ID,
     ownerUserId: env.OWNER_SLACK_USER_ID,
     workspace: env.SLACK_WORKSPACE || '',
