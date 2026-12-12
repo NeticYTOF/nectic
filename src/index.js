@@ -4,6 +4,7 @@ import { loadConfig } from './config.js';
 import { openDb } from './db.js';
 import { RateLimiter } from './rate-limit.js';
 import { createRelay } from './relay.js';
+import { createAckPresence } from './thread.js';
 import { publishWorkerPing } from './worker-publish.js';
 import { startWorkerReplyLoop } from './worker-reply.js';
 import { handleEvent } from './handler.js';
@@ -25,15 +26,7 @@ const app = new App({
   socketMode: true
 });
 
-async function isThreadCurrent({ channelId, threadTs, messageTs }) {
-  const response = await app.client.conversations.replies({
-    channel: channelId,
-    ts: threadTs,
-    limit: 200
-  });
-  const messages = response.messages || [];
-  return messages.length > 0 && messages[messages.length - 1].ts === messageTs;
-}
+const isAckPresent = createAckPresence({ client: app.client });
 
 const relay = createRelay({
   db,
@@ -42,7 +35,7 @@ const relay = createRelay({
   rateLimiter
 });
 if (config.workerUrl && config.workerToken) {
-  startWorkerReplyLoop({ config, relay, isThreadCurrent });
+  startWorkerReplyLoop({ config, relay, isAckPresent });
 }
 
 const userClient = config.userToken ? new WebClient(config.userToken) : undefined;
@@ -95,12 +88,12 @@ ackTimer.unref();
 const replyServer = createReplyServer({
   relay,
   actionDispatcher,
-  isThreadCurrent,
+  isAckPresent,
   port: Number(process.env.REPLY_HTTP_PORT || 8787)
 });
 
 if (config.emailRelayEnabled) {
-  const emailRelay = createEmailRelay({ config, relay, isThreadCurrent });
+  const emailRelay = createEmailRelay({ config, relay, isAckPresent });
   await emailRelay.start();
 }
 

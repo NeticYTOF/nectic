@@ -24,7 +24,7 @@ test('the bot loop hands each reply to postReply so the acknowledgement is edite
   const loop = startWorkerReplyLoop({
     config,
     relay,
-    isThreadCurrent: async () => true,
+    isAckPresent: async () => true,
     fetchImpl: stubFetch([{ request_id: 'r1', text: 'the answer' }])
   });
   await new Promise((resolve) => setTimeout(resolve, 120));
@@ -36,5 +36,5 @@ test('the bot loop hands each reply to postReply so the acknowledgement is edite
 });
 
 test('no loop starts without the worker settings', () => {
-  assert.equal(startWorkerReplyLoop({ config: { workerUrl: '', workerToken: '' }, relay: {}, isThreadCurrent: async () => true }), null);
+  assert.equal(startWorkerReplyLoop({ config: { workerUrl: '', workerToken: '' }, relay: {}, isAckPresent: async () => true }), null);
 });

@@ -1,7 +1,7 @@
 import { createWaitLoop } from '../consumer/wait-loop.mjs';
 import { log } from './log.js';
 
-export function startWorkerReplyLoop({ config, relay, isThreadCurrent, fetchImpl = fetch }) {
+export function startWorkerReplyLoop({ config, relay, isAckPresent, fetchImpl = fetch }) {
   if (!config.workerUrl || !config.workerToken) return null;
 
   const loop = createWaitLoop({
@@ -17,7 +17,7 @@ export function startWorkerReplyLoop({ config, relay, isThreadCurrent, fetchImpl
         text: item.text,
         secret: config.relaySharedSecret,
         from: config.relayExpectedFrom,
-        isThreadCurrent
+        isAckPresent
       });
       log('worker_reply', {
         request_id: item.request_id,

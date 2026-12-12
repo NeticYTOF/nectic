@@ -103,7 +103,7 @@ export function createRelay({
       }
     },
 
-    async postReply({ requestId, text, secret, from, messageId, isThreadCurrent }) {
+    async postReply({ requestId, text, secret, from, messageId, isAckPresent }) {
       if (!sameSecret(secret, config.relaySharedSecret)) {
         log('reply_dropped', { request_id: requestId || '', reason: 'auth' });
         return { kind: 'dropped', reason: 'auth' };
@@ -124,7 +124,7 @@ export function createRelay({
         return { kind: 'dropped', reason: 'duplicate' };
       }
 
-      if (isThreadCurrent && !(await isThreadCurrent({
+      if (isAckPresent && !(await isAckPresent({
         channelId: request.channel_id,
         threadTs: request.thread_ts,
         messageTs: request.ack_ts || request.message_ts

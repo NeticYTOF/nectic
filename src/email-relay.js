@@ -21,7 +21,7 @@ export function validateInboundMail({ headers, config }) {
   return true;
 }
 
-export function createEmailRelay({ config, relay, isThreadCurrent }) {
+export function createEmailRelay({ config, relay, isAckPresent }) {
   const mail = config.mail;
 
   async function sendEscalation({ requestId, text }) {
@@ -64,7 +64,7 @@ export function createEmailRelay({ config, relay, isThreadCurrent }) {
         secret: header(parsed.headers, 'x-nectic-secret'),
         from: header(parsed.headers, 'from'),
         messageId: parsed.messageId,
-        isThreadCurrent
+        isAckPresent
       });
     }
     log('email_relay_poll', { mailbox: mailbox.name });

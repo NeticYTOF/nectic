@@ -86,7 +86,7 @@ test('wrong secret, wrong sender, unknown id, duplicate and stale replies are dr
     assert.equal((await s.relay.postReply({ ...base, secret: 'wrong' })).reason, 'auth');
     assert.equal((await s.relay.postReply({ ...base, from: 'someone@example.com' })).reason, 'from');
     assert.equal((await s.relay.postReply({ ...base, requestId: 'nope' })).reason, 'request');
-    assert.equal((await s.relay.postReply({ ...base, isThreadCurrent: async () => false })).reason, 'stale');
+    assert.equal((await s.relay.postReply({ ...base, isAckPresent: async () => false })).reason, 'stale');
     assert.equal(s.updated.length, 0);
 
     assert.equal((await s.relay.postReply({ ...base, messageId: 'm1' })).kind, 'reply');

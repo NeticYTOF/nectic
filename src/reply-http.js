@@ -24,7 +24,7 @@ function actionStatus(result) {
   return 400;
 }
 
-export function createReplyHandler({ relay, actionDispatcher, isThreadCurrent }) {
+export function createReplyHandler({ relay, actionDispatcher, isAckPresent }) {
   return async (req, res) => {
     if (req.method !== 'POST' || (req.url !== '/reply' && req.url !== '/action')) {
       res.writeHead(404);
@@ -48,7 +48,7 @@ export function createReplyHandler({ relay, actionDispatcher, isThreadCurrent })
           secret: req.headers['x-nectic-secret'],
           from: body.from,
           messageId: body.message_id,
-          isThreadCurrent
+          isAckPresent
         });
         res.writeHead(result.kind === 'reply' ? 200 : 202);
         res.end(JSON.stringify({ kind: result.kind, reason: result.reason || '' }));
