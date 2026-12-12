@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb } from '../src/db.js';
+import { createRelay } from '../src/relay.js';
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'nectic-relay-'));
+  const db = openDb(join(dir, 'nectic.db'));
+  const clock = { t: 1000 };
+  const published = [];
+  const posted = [];
+  const config = {
+    ownerUserId: 'U_OWNER',
+    workspace: 'W1',
+    relaySharedSecret: 's3cr3t',
+    relayExpectedFrom: 'receiver@example.com',
+    ntfyUrl: 'https://ntfy.sh',
+    ntfyTopic: 'topic'
+  };
+  const relay = createRelay({
+    db,
+    config,
+    client: { chat: { postMessage: async (message) => posted.push(message) } },
+    rateLimiter: { allowPublish: () => true },
+    publish: async ({ payload }) => { published.push(payload); return { latencyMs: 287 }; },
+    now: () => clock.t
+  });
+  return { db, relay, config, published, posted, clock, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+const event = { user: 'U_OWNER', channel: 'C1', ts: '1.1', text: 'exact message\nsecond line' };
+
+test('escalation stores request ids and publishes exact text', async () => {
+  const s = setup();
+  try {
+    const result = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    assert.equal(result.kind, 'escalation');
+    assert.equal(s.published.length, 1);
+    assert.deepEqual(s.published[0], {
+      request_id: result.requestId,
+      channel_id: 'C1',
+      thread_ts: '1.1',
+      requester: 'U_OWNER',
+      text: 'exact message\nsecond line'
+    });
+    const stored = s.db.getPingRequest(result.requestId);
+    assert.equal(stored.channel_id, 'C1');
+    assert.equal(stored.thread_ts, '1.1');
+    assert.equal(stored.message_ts, '1.1');
+  } finally { s.close(); }
+});
+
+test('matching reply is posted verbatim with measured latency', async () => {
+  const s = setup();
+  try {
+    const ping = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    s.clock.t = 1287;
+    const result = await s.relay.postReply({
+      requestId: ping.requestId,
+      text: '  reply *verbatim* :goog:  ',
+      secret: 's3cr3t',
+      from: 'receiver@example.com'
+    });
+    assert.equal(result.kind, 'reply');
+    assert.equal(result.latencyMs, 287);
+    assert.deepEqual(s.posted, [{ channel: 'C1', thread_ts: '1.1', text: '  reply *verbatim* :goog:  ' }]);
+    assert.equal(s.db.getPingRequest(ping.requestId).status, 'delivered');
+  } finally { s.close(); }
+});
+
+test('wrong secret, wrong sender, unknown id, duplicate and stale replies are dropped', async () => {
+  const s = setup();
+  try {
+    const ping = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    const base = { requestId: ping.requestId, text: 'reply', secret: 's3cr3t', from: 'receiver@example.com' };
+
+    assert.equal((await s.relay.postReply({ ...base, secret: 'wrong' })).reason, 'auth');
+    assert.equal((await s.relay.postReply({ ...base, from: 'someone@example.com' })).reason, 'from');
+    assert.equal((await s.relay.postReply({ ...base, requestId: 'nope' })).reason, 'request');
+    assert.equal((await s.relay.postReply({ ...base, isThreadCurrent: async () => false })).reason, 'stale');
+    assert.equal(s.posted.length, 0);
+
+    assert.equal((await s.relay.postReply({ ...base, messageId: 'm1' })).kind, 'reply');
+    const second = await s.relay.publishEscalation({ event: { ...event, ts: '2.2' }, context: { threadTs: '2.2' } });
+    assert.equal((await s.relay.postReply({ ...base, requestId: second.requestId, messageId: 'm1' })).reason, 'duplicate');
+    assert.equal(s.posted.length, 1);
+  } finally { s.close(); }
+});

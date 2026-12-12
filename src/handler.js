@@ -1,0 +1,29 @@
+import { isAddressedToNectic } from './gates.js';
+
+export async function handleEvent({ event, deps }) {
+  const text = typeof event.text === 'string' ? event.text : '';
+  const userId = typeof event.user === 'string' ? event.user : '';
+  const channelId = typeof event.channel === 'string' ? event.channel : '';
+  const threadTs = event.thread_ts || event.ts || '';
+
+  if (!userId || !channelId || !threadTs) return { kind: 'ignored', reason: 'incomplete_event' };
+  if (userId === deps.config.botUserId) return { kind: 'ignored', reason: 'self' };
+  if (deps.db.isProcessed(channelId, event.ts)) return { kind: 'duplicate' };
+  deps.db.markProcessed(channelId, event.ts);
+
+  const inDm = event.channel_type === 'im';
+  const addressed = inDm || isAddressedToNectic(text, deps.config.botUserId);
+  const inTrackedThread = deps.db.isThreadTracked(channelId, threadTs);
+  if (!addressed && !inTrackedThread) return { kind: 'ignored', reason: 'not_addressed' };
+
+  if (!deps.rateLimiter.allow(userId, channelId)) {
+    return { kind: 'rate_limited', channelId, threadTs };
+  }
+
+  deps.db.trackThread(channelId, threadTs, threadTs);
+
+  return deps.relay.publishEscalation({
+    event,
+    context: { threadTs, channelId, workspace: event.team_id || deps.config.workspace }
+  });
+}

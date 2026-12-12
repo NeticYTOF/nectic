@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../src/db.js';
 
-test('threads, processed events, ping requests and mail dedupe persist', () => {
+test('threads, processed events and relay requests persist', () => {
   const dir = mkdtempSync(join(tmpdir(), 'nectic-db-'));
   const db = openDb(join(dir, 'nectic.db'));
   try {
@@ -17,14 +17,15 @@ test('threads, processed events, ping requests and mail dedupe persist', () => {
 
     assert.equal(db.isProcessed('C1', '1.1'), false);
     db.markProcessed('C1', '1.1');
-    db.markProcessed('C1', '1.1');
     assert.equal(db.isProcessed('C1', '1.1'), true);
 
     db.createPingRequest({
-      requestId: 'req1', channelId: 'C1', threadTs: '1.1', requester: 'U1',
-      workspace: 'W1', question: 'ship it?', sentAt: 100
+      requestId: 'req1', channelId: 'C1', threadTs: '1.1', messageTs: '1.1',
+      requester: 'U1', workspace: 'W1', question: 'ship it?', sentAt: 100
     });
-    assert.equal(db.getPingRequest('req1').status, 'open');
+    const request = db.getPingRequest('req1');
+    assert.equal(request.message_ts, '1.1');
+    assert.equal(request.status, 'open');
     db.markPingDelivered('req1', 287);
     assert.equal(db.getPingRequest('req1').round_trip_ms, 287);
 

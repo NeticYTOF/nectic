@@ -19,12 +19,14 @@ CREATE TABLE IF NOT EXISTS ping_requests (
   request_id TEXT PRIMARY KEY,
   channel_id TEXT NOT NULL,
   thread_ts TEXT NOT NULL,
+  message_ts TEXT NOT NULL DEFAULT '',
   requester TEXT NOT NULL,
   workspace TEXT NOT NULL,
   question TEXT NOT NULL,
   sent_at INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
-  round_trip_ms INTEGER
+  round_trip_ms INTEGER,
+  publish_ms INTEGER
 );
 CREATE TABLE IF NOT EXISTS mail_seen (
   message_id TEXT PRIMARY KEY,
@@ -36,6 +38,9 @@ export function openDb(file = 'data/nectic.db') {
   mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(SCHEMA);
+  const columns = db.prepare('PRAGMA table_info(ping_requests)').all().map((row) => row.name);
+  if (!columns.includes('message_ts')) db.exec('ALTER TABLE ping_requests ADD COLUMN message_ts TEXT');
+  if (!columns.includes('publish_ms')) db.exec('ALTER TABLE ping_requests ADD COLUMN publish_ms INTEGER');
 
   const stmts = {
     processedGet: db.prepare('SELECT 1 FROM processed WHERE channel_id = ? AND ts = ?'),
@@ -47,9 +52,10 @@ export function openDb(file = 'data/nectic.db') {
     threadUpdate: db.prepare('UPDATE threads SET last_seen_ts = ? WHERE channel_id = ? AND thread_ts = ?'),
     threadsAll: db.prepare('SELECT channel_id, thread_ts, last_seen_ts FROM threads'),
     pingPut: db.prepare(`INSERT INTO ping_requests
-      (request_id, channel_id, thread_ts, requester, workspace, question, sent_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+      (request_id, channel_id, thread_ts, message_ts, requester, workspace, question, sent_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
     pingGet: db.prepare('SELECT * FROM ping_requests WHERE request_id = ?'),
+    pingPublished: db.prepare('UPDATE ping_requests SET publish_ms = ? WHERE request_id = ?'),
     pingDone: db.prepare("UPDATE ping_requests SET status = 'delivered', round_trip_ms = ? WHERE request_id = ?"),
     mailSeen: db.prepare('INSERT OR IGNORE INTO mail_seen (message_id, received_at) VALUES (?, ?)')
   };
@@ -64,10 +70,11 @@ export function openDb(file = 'data/nectic.db') {
     updateThreadLastSeen: (lastSeenTs, channelId, threadTs) =>
       stmts.threadUpdate.run(lastSeenTs, channelId, threadTs),
     getThreads: () => stmts.threadsAll.all(),
-    createPingRequest: ({ requestId, channelId, threadTs, requester, workspace, question, sentAt }) =>
-      stmts.pingPut.run(requestId, channelId, threadTs, requester, workspace, question, sentAt),
+    createPingRequest: ({ requestId, channelId, threadTs, messageTs, requester, workspace, question, sentAt }) =>
+      stmts.pingPut.run(requestId, channelId, threadTs, messageTs, requester, workspace, question, sentAt),
     getPingRequest: (requestId) => stmts.pingGet.get(requestId),
     markPingDelivered: (requestId, latencyMs) => stmts.pingDone.run(latencyMs, requestId),
+    markPingPublished: (requestId, latencyMs) => stmts.pingPublished.run(latencyMs, requestId),
     markMailSeen: (messageId) => stmts.mailSeen.run(messageId, Date.now()).changes > 0
   };
 }

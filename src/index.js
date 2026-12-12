@@ -1,0 +1,97 @@
+import { App } from '@slack/bolt';
+import { loadConfig } from './config.js';
+import { openDb } from './db.js';
+import { RateLimiter } from './rate-limit.js';
+import { createRelay } from './relay.js';
+import { handleEvent } from './handler.js';
+import { createReplyServer } from './reply-http.js';
+import { createEmailRelay } from './email-relay.js';
+import { log } from './log.js';
+
+const config = loadConfig();
+const db = openDb();
+const rateLimiter = new RateLimiter({
+  perUser: config.limits.perUser,
+  perChannel: config.limits.perChannel,
+  perPublish: config.limits.perPublish
+});
+
+const app = new App({
+  token: config.slackBotToken,
+  appToken: config.slackAppToken,
+  socketMode: true
+});
+
+async function isThreadCurrent({ channelId, threadTs, messageTs }) {
+  const response = await app.client.conversations.replies({
+    channel: channelId,
+    ts: threadTs,
+    limit: 200
+  });
+  const messages = response.messages || [];
+  return messages.length > 0 && messages[messages.length - 1].ts === messageTs;
+}
+
+const relay = createRelay({
+  db,
+  config,
+  client: app.client,
+  rateLimiter
+});
+
+const deps = { config, db, rateLimiter, relay };
+
+async function onEvent({ event }) {
+  const result = await handleEvent({ event, deps });
+  if (result.kind !== 'escalation') log('event_skipped', { kind: result.kind, reason: result.reason || '' });
+}
+
+app.event('app_mention', onEvent);
+app.event('message.im', onEvent);
+
+async function pollTrackedThreads() {
+  for (const row of db.getThreads()) {
+    if (!row.last_seen_ts) continue;
+    try {
+      const response = await app.client.conversations.replies({
+        channel: row.channel_id,
+        ts: row.thread_ts,
+        limit: 200
+      });
+      const messages = response.messages || [];
+      const last = messages[messages.length - 1];
+      if (last && last.ts !== row.last_seen_ts) {
+        db.updateThreadLastSeen(last.ts, row.channel_id, row.thread_ts);
+        await onEvent({ event: last });
+      }
+    } catch {
+      log('thread_poll_error', { channel_id: row.channel_id });
+    }
+  }
+}
+
+const pollTimer = setInterval(pollTrackedThreads, config.threadPollMs);
+pollTimer.unref();
+
+const replyServer = createReplyServer({
+  relay,
+  isThreadCurrent,
+  port: Number(process.env.REPLY_HTTP_PORT || 8787)
+});
+
+if (config.emailRelayEnabled) {
+  const emailRelay = createEmailRelay({ config, relay, isThreadCurrent });
+  await emailRelay.start();
+}
+
+await app.start();
+log('nectic_started', { events: 'app_mention,message.im' });
+
+function shutdown() {
+  clearInterval(pollTimer);
+  replyServer.close();
+  db.close();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

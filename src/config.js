@@ -1,6 +1,5 @@
 import 'dotenv/config';
 
-export const MODEL = 'hy4-flash';
 
 const REQUIRED_SLACK = [
   'SLACK_BOT_TOKEN',
@@ -8,7 +7,7 @@ const REQUIRED_SLACK = [
   'SLACK_BOT_USER_ID',
   'OWNER_SLACK_USER_ID'
 ];
-const REQUIRED_CORE = ['OPENCODE_API_KEY', 'NTFY_TOPIC'];
+const REQUIRED_CORE = ['NTFY_TOPIC', 'RELAY_SHARED_SECRET'];
 
 function isPlaceholder(value) {
   return typeof value !== 'string' || value.length === 0 || value.startsWith('<');
@@ -20,9 +19,6 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
   if (missing.length) throw new Error('Missing or placeholder config keys: ' + missing.join(', '));
 
   return Object.freeze({
-    openCodeApiKey: env.OPENCODE_API_KEY,
-    openCodeBaseUrl: env.OPENCODE_BASE_URL || 'https://opencode.ai/zen/go/v1',
-    model: MODEL,
     slackBotToken: env.SLACK_BOT_TOKEN,
     slackAppToken: env.SLACK_APP_TOKEN,
     botUserId: env.SLACK_BOT_USER_ID,
@@ -30,6 +26,8 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     workspace: env.SLACK_WORKSPACE || '',
     ntfyTopic: env.NTFY_TOPIC,
     ntfyUrl: env.NTFY_URL || 'https://ntfy.sh',
+    relaySharedSecret: env.RELAY_SHARED_SECRET,
+    relayExpectedFrom: env.RELAY_EXPECTED_FROM || '',
     emailRelayEnabled: env.EMAIL_RELAY_ENABLED === 'true',
     mail: Object.freeze({
       smtpHost: env.SMTP_HOST || '',
@@ -45,7 +43,7 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     limits: Object.freeze({
       perUser: Number(env.USER_CALLS_PER_MINUTE || 10),
       perChannel: Number(env.CHANNEL_CALLS_PER_MINUTE || 20),
-      perModel: Number(env.MODEL_CALLS_PER_MINUTE || 20)
+      perPublish: Number(env.PUBLISH_CALLS_PER_MINUTE || 20)
     }),
     threadPollMs: Number(env.THREAD_POLL_MS || 30000)
   });

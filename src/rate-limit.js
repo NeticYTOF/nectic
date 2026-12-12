@@ -1,13 +1,13 @@
 export class RateLimiter {
-  constructor({ perUser = 10, perChannel = 20, perModel = 20, windowMs = 60000, now = () => Date.now() } = {}) {
+  constructor({ perUser = 10, perChannel = 20, perPublish = 20, windowMs = 60000, now = () => Date.now() } = {}) {
     this.perUser = perUser;
     this.perChannel = perChannel;
-    this.perModel = perModel;
+    this.perPublish = perPublish;
     this.windowMs = windowMs;
     this.now = now;
     this.users = new Map();
     this.channels = new Map();
-    this.model = [];
+    this.publish = [];
   }
 
   prune(t) {
@@ -19,7 +19,7 @@ export class RateLimiter {
         else map.delete(key);
       }
     }
-    this.model = this.model.filter((ts) => ts > cutoff);
+    this.publish = this.publish.filter((ts) => ts > cutoff);
   }
 
   take(map, key, limit, t) {
@@ -37,11 +37,11 @@ export class RateLimiter {
       this.take(this.channels, channelId, this.perChannel, t);
   }
 
-  allowModel() {
+  allowPublish() {
     const t = this.now();
     this.prune(t);
-    if (this.model.length >= this.perModel) return false;
-    this.model.push(t);
+    if (this.publish.length >= this.perPublish) return false;
+    this.publish.push(t);
     return true;
   }
 }
