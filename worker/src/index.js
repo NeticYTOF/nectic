@@ -61,17 +61,19 @@ export class Relay {
 
   async deliver(topic) {
     if (!this.waiters.size) return;
-    while (this.waiters.size) {
+    for (;;) {
+      // Pick the waiter first. Popping before knowing there is a matching waiter
+      // leases the item and drops it, which is how requests were disappearing.
+      const waiter = [...this.waiters].find((candidate) => candidate.topic === topic);
+      if (!waiter) return;
       const popped = this.core.pop(topic);
-      if (!popped.ok) break;
-      const waiter = [...this.waiters].find((candidate) => !topic || candidate.topic === topic);
-      if (!waiter) break;
+      if (!popped.ok) return;
+      await this.flush();
       this.waiters.delete(waiter);
       clearTimeout(waiter.timer);
       waiter.resolve(json(200, popped));
     }
   }
-
   addWaiter(topic, timeoutMs, resolve) {
     const waiter = { resolve, timer: null, topic };
     waiter.timer = setTimeout(() => {
