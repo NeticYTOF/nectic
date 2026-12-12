@@ -148,7 +148,7 @@ export function createRelayCore({
     state.items.set(key, { ...body, topic });
     enqueue(topic, key);
     save();
-    return { ok: true };
+    return { ok: true, bot_item: { request_id: input.request_id, text: input.text, received_at: receivedAt } };
   }
 
   function nextLeaseExpiry() {
