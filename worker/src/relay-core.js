@@ -128,14 +128,25 @@ export function createRelayCore({
     const item = state.items.get(input.request_id);
     if (!item) return { ok: false, error: 'unknown_request' };
     if (item.replied) return { ok: false, error: 'already_replied' };
-
     item.replied = true;
     item.leased = false;
     item.lease_until = 0;
     const receivedAt = now();
+    const botItem = { request_id: input.request_id, text: input.text, received_at: receivedAt };
     const key = 'reply:' + input.request_id;
-    state.items.set(key, { request_id: input.request_id, text: input.text, received_at: receivedAt, topic: 'bot' });
+    state.items.set(key, { ...botItem, topic: 'bot' });
     enqueue('bot', key);
+    save();
+    return { ok: true, bot_item: botItem };
+  }
+
+  function push(topic, body) {
+    if (!body || typeof body !== 'object' || typeof body.request_id !== 'string' || typeof body.text !== 'string') {
+      return { ok: false, error: 'bad_request' };
+    }
+    const key = topic + ':' + body.request_id + ':' + (body.received_at || now());
+    state.items.set(key, { ...body, topic });
+    enqueue(topic, key);
     save();
     return { ok: true };
   }
@@ -148,5 +159,5 @@ export function createRelayCore({
     return times.length ? Math.min(...times) : null;
   }
 
-  return { publish, pop, reply, sweepLeases, snapshot, nextLeaseExpiry };
+  return { publish, pop, reply, push, sweepLeases, snapshot, nextLeaseExpiry };
 }
