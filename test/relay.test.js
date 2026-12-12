@@ -125,3 +125,23 @@ test('unanswered request turns the acknowledgement into an honest line after the
     assert.equal(s.db.getPingRequest(ping.requestId).status, 'expired');
   } finally { s.close(); }
 });
+
+test('a multi-part reply edits the ack with part one and posts the rest in order', async () => {
+  const s = setup();
+  try {
+    const ping = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    const result = await s.relay.postReply({
+      requestId: ping.requestId,
+      secret: 's3cr3t',
+      from: 'receiver@example.com',
+      parts: ['first part', 'second part', 'third part']
+    });
+    assert.equal(result.kind, 'reply');
+    assert.equal(result.parts, 3);
+    assert.deepEqual(s.updated, [{ channel: 'C1', ts: 'ack-1', text: 'first part' }]);
+    assert.deepEqual(s.posted.slice(1), [
+      { channel: 'C1', thread_ts: '1.1', text: 'second part' },
+      { channel: 'C1', thread_ts: '1.1', text: 'third part' }
+    ]);
+  } finally { s.close(); }
+});

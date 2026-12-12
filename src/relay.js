@@ -85,7 +85,7 @@ export function createRelay({
       }
     },
 
-    async postReply({ requestId, text, secret, from, messageId, isAckPresent }) {
+    async postReply({ requestId, text, parts: partsIn, secret, from, messageId, isAckPresent }) {
       if (!sameSecret(secret, config.relaySharedSecret)) {
         log('reply_dropped', { request_id: requestId || '', reason: 'auth' });
         return { kind: 'dropped', reason: 'auth' };
@@ -115,30 +115,46 @@ export function createRelay({
         return { kind: 'dropped', reason: 'stale' };
       }
 
-      if (typeof text !== 'string' || text.length === 0) {
+      // A reply may arrive as parts. Part one edits the ack in place; every later
+      // part posts as its own message in the same thread, in order, unmodified and
+      // never concatenated.
+      const parts = Array.isArray(partsIn) && partsIn.length > 0
+        ? partsIn.filter((part) => typeof part === 'string' && part.length > 0)
+        : (typeof text === 'string' && text.length > 0 ? [text] : []);
+
+      if (parts.length === 0) {
         log('reply_dropped', { request_id: requestId, reason: 'empty' });
         return { kind: 'dropped', reason: 'empty' };
       }
 
       const edited = Boolean(request.ack_ts);
-      if (edited) {
-        await client.chat.update({
-          channel: request.channel_id,
-          ts: request.ack_ts,
-          text
-        });
-      } else {
-        await client.chat.postMessage({
-          channel: request.channel_id,
-          thread_ts: request.thread_ts,
-          text
-        });
+      let posted = 0;
+      for (const [index, part] of parts.entries()) {
+        if (index === 0 && edited) {
+          await client.chat.update({
+            channel: request.channel_id,
+            ts: request.ack_ts,
+            text: part
+          });
+        } else {
+          await client.chat.postMessage({
+            channel: request.channel_id,
+            thread_ts: request.thread_ts,
+            text: part
+          });
+        }
+        posted += 1;
       }
 
       const latencyMs = now() - request.sent_at;
       db.markPingDelivered(requestId, latencyMs);
-      log('reply_posted', { request_id: requestId, ms: latencyMs, mode: edited ? 'edit' : 'new' });
-      return { kind: 'reply', requestId, latencyMs, edited };
+      log('reply_posted', {
+        request_id: requestId,
+        ms: latencyMs,
+        mode: edited ? 'edit' : 'new',
+        parts: posted
+      });
+      return { kind: 'reply', requestId, latencyMs, edited, parts: posted };
     }
   };
 }

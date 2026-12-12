@@ -45,6 +45,7 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent }) {
         const result = await relay.postReply({
           requestId: body.request_id,
           text: body.text,
+          parts: Array.isArray(body.parts) ? body.parts : undefined,
           secret: req.headers['x-nectic-secret'],
           from: body.from,
           messageId: body.message_id,
