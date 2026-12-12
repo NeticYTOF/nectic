@@ -85,7 +85,7 @@ export class Relay {
     const path = url.pathname;
 
     if (path === '/internal/push') {
-      if (!authorize(request.headers.get('Authorization'), env.RELAY_TOKEN)) {
+      if (!authorize(request.headers.get('Authorization'), this.env.RELAY_TOKEN)) {
         return json(401, { ok: false, error: 'unauthorized' });
       }
       const body = await readJson(request);
@@ -106,7 +106,7 @@ export class Relay {
       const result = this.core.reply(body);
       if (!result.ok) return json(statusFor(result.error), result);
 
-      const botStub = env.RELAY.get(env.RELAY.idFromName('bot'));
+      const botStub = this.env.RELAY.get(this.env.RELAY.idFromName('bot'));
       const forwarded = await botStub.fetch(new Request('https://relay.internal/internal/push', {
         method: 'POST',
         headers: {
