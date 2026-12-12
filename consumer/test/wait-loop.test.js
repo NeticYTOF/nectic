@@ -53,13 +53,14 @@ test('backs off and grows the delay on repeated failures', async () => {
     log: (event, fields) => {
       if (event === 'wait_error') retries.push(fields.retry_in_ms);
     },
-    random: () => 0
+    random: () => 0,
+    backoffStartMs: 20
   });
   loop.start();
   await new Promise((resolve) => setTimeout(resolve, 400));
   loop.stop();
   assert.ok(retries.length >= 3, 'expected at least three retries, saw ' + retries.length);
-  assert.equal(retries[0], 1000);
+  assert.equal(retries[0], 20);
   assert.ok(retries[1] > retries[0]);
   assert.ok(retries[2] > retries[1]);
 });
@@ -93,4 +94,27 @@ test('postReply sends the bearer token and the reply body', async () => {
   assert.equal(calls[0].init.headers.authorization, 'Bearer tok');
   assert.deepEqual(JSON.parse(calls[0].init.body), { request_id: 'r3', text: 'answer' });
   assert.equal(result.ok, true);
+});
+
+test('a completed wait leaves exactly one successor, never two', async () => {
+  let concurrent = 0;
+  let maxConcurrent = 0;
+  const loop = createWaitLoop({
+    url: 'https://relay.example',
+    token: 't',
+    holdMs: 60,
+    overlapMs: 20,
+    fetchImpl: async () => {
+      concurrent += 1;
+      maxConcurrent = Math.max(maxConcurrent, concurrent);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      concurrent -= 1;
+      return { status: 204 };
+    }
+  });
+  loop.start();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  loop.stop();
+  assert.ok(maxConcurrent <= 2, 'waiter count grew past two: ' + maxConcurrent);
+  assert.ok(loop.inFlight <= 2, 'in flight grew past two: ' + loop.inFlight);
 });

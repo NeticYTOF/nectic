@@ -10,26 +10,29 @@ export function createWaitLoop({
   fetchImpl = fetch,
   log = () => {},
   now = () => Date.now(),
-  random = Math.random
+  random = Math.random,
+  backoffStartMs = 1000
 } = {}) {
   const openAt = Math.max(1, holdMs - overlapMs);
-  const timers = new Set();
+  let pending = null;
   let inFlight = 0;
   let stopped = false;
-  let backoff = 1000;
+  let backoff = backoffStartMs;
 
   function clearTimers() {
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
+    if (pending) clearTimeout(pending);
+    pending = null;
   }
 
+  // Single slot on purpose: there is exactly one successor wait at a time, so a
+  // completed wait cannot leave extra successors behind and grow the waiter count.
   function schedule(delayMs) {
     if (stopped) return;
-    const timer = setTimeout(() => {
-      timers.delete(timer);
+    clearTimers();
+    pending = setTimeout(() => {
+      pending = null;
       if (!stopped) void cycle();
     }, delayMs);
-    timers.add(timer);
   }
 
   async function oneWait() {
@@ -42,14 +45,14 @@ export function createWaitLoop({
       return fail('network', error);
     }
     if (response.status === 204) {
-      backoff = 1000;
+      backoff = backoffStartMs;
       log('wait_empty', { ms: now() - started });
       return { kind: 'empty' };
     }
     if (response.status !== 200) {
       return fail('status', new Error('wait failed with status ' + response.status));
     }
-    backoff = 1000;
+    backoff = backoffStartMs;
     const body = await response.json();
     const item = body && body.item;
     if (!item) return { kind: 'empty' };
@@ -71,8 +74,9 @@ export function createWaitLoop({
     schedule(openAt);
     const result = await oneWait();
     inFlight -= 1;
+    // The successor opened above is the only one needed. On failure the retry
+    // replaces it instead of joining it.
     if (result.kind === 'error') schedule(result.retryInMs);
-    if (result.kind !== 'error' && inFlight === 0) schedule(0);
     return result;
   }
 
