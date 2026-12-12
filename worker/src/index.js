@@ -39,7 +39,7 @@ export class Relay {
       state: createState(stored),
       now: () => Date.now(),
       leaseMs: Number(this.env.LEASE_MS || 600000),
-      persist: (snapshot) => this.state.storage.put('relay', snapshot)
+      persist: (snapshot) => { this.pendingPersist = this.state.storage.put('relay', snapshot); }
     });
     await this.scheduleAlarm();
   }
@@ -106,16 +106,8 @@ export class Relay {
       const result = this.core.reply(body);
       if (!result.ok) return json(statusFor(result.error), result);
 
-      const botStub = this.env.RELAY.get(this.env.RELAY.idFromName('bot'));
-      const forwarded = await botStub.fetch(new Request('https://relay.internal/internal/push', {
-        method: 'POST',
-        headers: {
-          authorization: request.headers.get('Authorization') || '',
-          'content-type': 'application/json'
-        },
-        body: JSON.stringify({ item: result.bot_item })
-      }));
-      if (!forwarded.ok) return json(502, { ok: false, error: 'reply_forward_failed' });
+      if (this.pendingPersist) await this.pendingPersist;
+      this.deliver('bot');
       return json(200, { ok: true });
     }
 
@@ -146,7 +138,6 @@ export default {
     if (!['/publish', '/wait', '/reply'].includes(url.pathname)) {
       return json(404, { ok: false, error: 'not_found' });
     }
-    const topic = url.pathname === '/wait' ? (url.searchParams.get('topic') || 'requests') : 'requests';
-    return env.RELAY.get(env.RELAY.idFromName(topic)).fetch(request);
+    return env.RELAY.get(env.RELAY.idFromName('relay')).fetch(request);
   }
 };
