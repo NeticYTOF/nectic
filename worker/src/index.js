@@ -53,16 +53,19 @@ export class Relay {
   async alarm() {
     await this.ensure();
     this.core.sweepLeases();
-    this.deliver();
+    await this.flush();
+    await this.deliver('requests');
+    await this.deliver('bot');
     await this.scheduleAlarm();
   }
 
-  deliver(topic) {
+  async deliver(topic) {
     if (!this.waiters.size) return;
     while (this.waiters.size) {
       const popped = this.core.pop(topic);
       if (!popped.ok) break;
-      const waiter = this.waiters.values().next().value;
+      const waiter = [...this.waiters].find((candidate) => !topic || candidate.topic === topic);
+      if (!waiter) break;
       this.waiters.delete(waiter);
       clearTimeout(waiter.timer);
       waiter.resolve(json(200, popped));
@@ -70,13 +73,20 @@ export class Relay {
   }
 
   addWaiter(topic, timeoutMs, resolve) {
-    const waiter = { resolve, timer: null };
+    const waiter = { resolve, timer: null, topic };
     waiter.timer = setTimeout(() => {
       this.waiters.delete(waiter);
       resolve(new Response(null, { status: 204 }));
     }, timeoutMs);
     this.waiters.add(waiter);
     return waiter;
+  }
+
+  async flush() {
+    if (!this.pendingPersist) return;
+    const pending = this.pendingPersist;
+    this.pendingPersist = null;
+    await pending;
   }
 
   async fetch(request, env) {
@@ -90,25 +100,33 @@ export class Relay {
       }
       const body = await readJson(request);
       const result = this.core.push('bot', body && body.item);
-      this.deliver('bot');
+      await this.flush();
+      await this.deliver('bot');
       return json(result.ok ? 200 : 400, result.ok ? { ok: true } : result);
     }
 
     if (path === '/publish') {
       const body = await readJson(request);
       const result = this.core.publish(body);
-      this.deliver('requests');
+      await this.flush();
+      await this.deliver('requests');
       return json(result.ok ? 200 : 400, result);
     }
 
     if (path === '/reply') {
       const body = await readJson(request);
       const result = this.core.reply(body);
+      await this.flush();
       if (!result.ok) return json(statusFor(result.error), result);
 
       if (this.pendingPersist) await this.pendingPersist;
-      this.deliver('bot');
+      await this.deliver('bot');
       return json(200, { ok: true });
+    }
+
+    if (path === '/debug') {
+      const snapshot = this.core.snapshot();
+      return json(200, { items: snapshot.items.length, queues: snapshot.queues, waiters: this.waiters.size });
     }
 
     if (path === '/wait') {
@@ -116,6 +134,7 @@ export class Relay {
       const raw = Number(url.searchParams.get('timeout_ms'));
       const timeoutMs = Math.min(90000, Math.max(1, Number.isFinite(raw) && raw > 0 ? raw : 90000));
       const first = this.core.pop(topic);
+      await this.flush();
       if (first.ok) return json(200, first);
       return new Promise((resolve) => {
         const waiter = this.addWaiter(topic, timeoutMs, resolve);
@@ -135,7 +154,7 @@ export default {
     }
     const url = new URL(request.url);
     if (url.pathname === '/health') return json(200, { ok: true, now: Date.now() });
-    if (!['/publish', '/wait', '/reply'].includes(url.pathname)) {
+    if (!['/publish', '/wait', '/reply', '/debug'].includes(url.pathname)) {
       return json(404, { ok: false, error: 'not_found' });
     }
     return env.RELAY.get(env.RELAY.idFromName('relay')).fetch(request);
