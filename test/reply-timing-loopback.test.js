@@ -61,3 +61,49 @@ for (const lazy of [false, true]) {
     }
   });
 }
+
+test('loopback 429s do not park a separate reply; lost legacy receipts never replay', async (t) => {
+  const remote = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const form = new URLSearchParams(body);
+    const read = req.url.endsWith('conversations.replies');
+    const channel = form.get('channel');
+    if ((read && channel === 'C429READ') || (!read && form.get('text') === 'write 429')) {
+      res.writeHead(429, { 'retry-after': '120' });
+      res.end();
+      return;
+    }
+    if (!read && form.get('text') === 'hanging write') return; // SDK abort must terminate it
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(read ? { ok: true, messages: [{ ts: '2.2' }] } : { ok: true, ts: '2.2' }));
+  }).listen(0, '127.0.0.1');
+  t.after(() => { remote.closeAllConnections(); remote.close(); });
+  await once(remote, 'listening');
+  const options = { slackApiUrl: `http://127.0.0.1:${remote.address().port}/api/`,
+    retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 300 };
+  const shared = { chat: { postMessage() { assert.fail('shared write'); }, update() { assert.fail('shared write'); } } };
+  const writer = new WebClient('fixture-token', options);
+  const reader = new WebClient('fixture-token', options);
+  const config = { workspace: 'fixture', ownerUserId: 'UOWNER', relaySharedSecret: 'fixture-secret' };
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const makeRelay = () => createRelay({ db, config, client: shared, sequenceClient: writer,
+    rateLimiter: { allowPublish: () => true }, publish: async () => ({ latencyMs: 1 }) });
+  const relay = makeRelay();
+  const request = async (channel) => (await relay.publishEscalation({ event: { user: 'UOWNER', channel, ts: '1.1' },
+    context: { threadTs: '1.1' } })).requestId;
+  const isAckPresent = createAckPresence({ client: reader });
+  const send = (requestId, text, extra = {}, target = relay) => target.postReply({ requestId, text,
+    secret: 'fixture-secret', isAckPresent, ...extra });
+  const ids = await Promise.all(['C429READ', 'C2', 'C3', 'C4'].map(request));
+  const started = performance.now();
+  const result = await Promise.all([send(ids[0], 'read 429'), send(ids[1], 'write 429'), send(ids[2], 'other reply', { sequence: 0, final: true })]);
+  assert.equal(result[0].reason, 'slack_rate_limited');
+  assert.equal(result[1].reason, 'slack_rate_limited');
+  assert.equal(result[2].kind, 'reply');
+  assert.ok(performance.now() - started < 3000);
+  assert.equal((await send(ids[1], 'safe retry')).kind, 'reply');
+  assert.equal((await send(ids[3], 'hanging write')).reason, 'delivery_unverified');
+  assert.equal((await send(ids[3], 'should not post', {}, makeRelay())).reason, 'delivery_unverified');
+});

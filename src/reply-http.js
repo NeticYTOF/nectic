@@ -64,7 +64,8 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, 
         });
         const status = result.kind === 'reply' || result.kind === 'duplicate' ? 200
           : result.kind === 'conflict' ? 409
-            : result.kind === 'forbidden' ? 403
+            : result.reason === 'slack_rate_limited' ? 429
+              : result.kind === 'forbidden' ? 403
               : result.kind === 'unavailable' ? 503 : 202;
         replyTiming('relay_done', { status });
         res.writeHead(status);

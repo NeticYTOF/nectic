@@ -30,18 +30,13 @@ const app = new App({
   ...(config.replyTimingEnabled ? { clientOptions: { fetch: traceSlackFetch() } } : {})
 });
 
-const isAckPresent = createAckPresence({ client: app.client, targeted: config.lazyReplyHistory });
-
-const relay = createRelay({
-  db,
-  config,
-  client: app.client,
-  sequenceClient: new WebClient(config.slackBotToken, {
-    retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 15000,
-    ...(config.replyTimingEnabled ? { fetch: traceSlackFetch() } : {})
-  }),
-  rateLimiter
+const boundedSlackClient = () => new WebClient(config.slackBotToken, {
+  retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 15000,
+  ...(config.replyTimingEnabled ? { fetch: traceSlackFetch() } : {})
 });
+const isAckPresent = createAckPresence({ client: boundedSlackClient(), targeted: config.lazyReplyHistory });
+const replyClient = boundedSlackClient();
+const relay = createRelay({ db, config, client: app.client, sequenceClient: replyClient, rateLimiter });
 if (shouldStartWorkerReplyLoop(config)) {
   startWorkerReplyLoop({ config, relay, isAckPresent });
 } else {

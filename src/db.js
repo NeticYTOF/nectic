@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS reply_stream (
   pending_fingerprint TEXT,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS legacy_reply_claims (request_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS reply_relocation (
   request_id TEXT PRIMARY KEY,
   dm_channel TEXT,
@@ -80,7 +81,11 @@ export function openDb(file = 'data/nectic.db') {
     pingExpire: db.prepare("UPDATE ping_requests SET status = 'expired' WHERE request_id = ?"),
     pingStale: db.prepare(`SELECT p.* FROM ping_requests p LEFT JOIN reply_stream s USING(request_id)
       WHERE p.status = 'open' AND p.ack_ts IS NOT NULL AND p.ack_ts != '' AND p.sent_at < ?
-      AND s.request_id IS NULL`),
+      AND s.request_id IS NULL AND NOT EXISTS
+        (SELECT 1 FROM legacy_reply_claims l WHERE l.request_id = p.request_id)`),
+    legacyClaim: db.prepare('INSERT OR IGNORE INTO legacy_reply_claims (request_id) VALUES (?)'),
+    legacyHeld: db.prepare('SELECT 1 FROM legacy_reply_claims WHERE request_id = ?'),
+    legacyRelease: db.prepare('DELETE FROM legacy_reply_claims WHERE request_id = ?'),
     relocationGet: db.prepare('SELECT * FROM reply_relocation WHERE request_id = ?'),
     relocationStart: db.prepare('INSERT OR IGNORE INTO reply_relocation (request_id) VALUES (?)'),
     relocationChannel: db.prepare('UPDATE reply_relocation SET dm_channel = ? WHERE request_id = ? AND dm_channel IS NULL'),
@@ -123,6 +128,9 @@ export function openDb(file = 'data/nectic.db') {
     getReplyRelocation: (id) => stmts.relocationGet.get(id),
     startReplyRelocation: (id) => stmts.relocationStart.run(id),
     setReplyRelocationChannel: (id, channel) => stmts.relocationChannel.run(channel, id),
+    claimLegacyReply: (id) => stmts.legacyClaim.run(id).changes === 1,
+    hasLegacyReplyClaim: (id) => Boolean(stmts.legacyHeld.get(id)),
+    releaseLegacyReply: (id) => stmts.legacyRelease.run(id),
     getReplyStream: (requestId) => stmts.streamGet.get(requestId),
     claimReplySequence: (requestId, sequence, fingerprint, now) => {
       const found = stmts.streamGet.get(requestId);
