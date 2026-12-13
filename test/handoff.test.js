@@ -296,3 +296,84 @@ test('a publish failure after a first answer leaves the answer alone and posts t
     assert.equal(s.log.at(-1)[1].text, 'started, no result');
   } finally { s.close(); }
 });
+
+test('interim line: the caller\'s own line is posted before any read, hand-off registration or publish', async () => {
+  const s = setup();
+  try {
+    const order = [];
+    const mark = (name) => { const real = s.db[name]; s.db[name] = (...a) => { order.push(name); return real.apply(s.db, a); }; };
+    ['createPingRequest', 'getPingRequest', 'isThreadTracked', 'markAckPosted', 'markHandedOff', 'markPingPublished'].forEach((n) => s.db[n] && mark(n));
+    const result = await s.relay.publishEscalation({ event: ask, context: { ...ctx, interimLine: 'looking into it', firstAnswer: 'quick answer' } });
+    assert.equal(result.kind, 'escalation');
+    assert.equal(order[0], 'createPingRequest'); // nothing touched the db before the post...
+    assert.equal(s.log[0][0], 'post');
+    assert.equal(s.log[0][1].text, 'looking into it'); // ...and the first post is the interim line
+    assert.notEqual(s.log[0][1].text, 'starting now');
+    assert.notEqual(s.log[0][1].text, 'on it');
+    // interim, then first answer, then publish; the result is a separate later message.
+    assert.deepEqual(s.log.map(([k, m]) => k === 'post' ? m.text : k), ['looking into it', 'quick answer', 'publish']);
+    assert.ok(order.indexOf('markHandedOff') > order.indexOf('createPingRequest'));
+    assert.equal(s.log.filter(([k]) => k === 'update').length, 0);
+  } finally { s.close(); }
+});
+
+test('interim line: it is posted before the db is read or written at all', async () => {
+  const s = setup();
+  try {
+    const touched = [];
+    const posts = [];
+    for (const name of ['createPingRequest', 'getPingRequest', 'markAckPosted', 'markHandedOff']) {
+      const real = s.db[name];
+      s.db[name] = (...a) => { touched.push([name, posts.length]); return real.apply(s.db, a); };
+    }
+    const origLog = s.log.push.bind(s.log);
+    s.log.push = (entry) => { if (entry[0] === 'post') posts.push(entry[1].text); return origLog(entry); };
+    await s.relay.publishEscalation({ event: ask, context: { ...ctx, interimLine: 'starting on it' } });
+    assert.ok(touched.length > 0);
+    assert.ok(touched.every(([, postsSoFar]) => postsSoFar >= 1), 'interim posted before any db access');
+    assert.equal(posts[0], 'starting on it');
+    assert.equal(posts.length, 1); // no second default ack
+  } finally { s.close(); }
+});
+
+test('interim line: a plain (non-hand-off) request uses the caller\'s line instead of the ack text', async () => {
+  const s = setup();
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: { threadTs: '1.1', interimLine: 'looking for it' } });
+    assert.equal(s.log[0][1].text, 'looking for it');
+    assert.equal(s.log.filter(([k]) => k === 'post').length, 1);
+    assert.equal(s.db.getPingRequest(result.requestId).ack_ts, 'ts-1');
+  } finally { s.close(); }
+});
+
+test('interim line: the default text still applies when none is supplied (blank counts as none)', async () => {
+  const s = setup();
+  try {
+    await s.relay.publishEscalation({ event: ask, context: { threadTs: '1.1', interimLine: '   ' } });
+    assert.equal(s.log[0][1].text, 'on it');
+    await s.relay.publishEscalation({ event: { ...ask, ts: '2.2' }, context: { threadTs: '2.2', handoff: true } });
+    assert.equal(s.log.filter(([k]) => k === 'post').at(-1)[1].text, 'starting now');
+  } finally { s.close(); }
+});
+
+test('interim line: handleEvent forwards it to the relay for every request', async () => {
+  const s = setup();
+  try {
+    const seen = [];
+    const deps = { config: s.config, db: s.db, rateLimiter: { allow: () => true },
+      relay: { publishEscalation: async (args) => { seen.push(args); return { kind: 'escalation' }; } } };
+    await handleEvent({ event: { ...ask, ts: '3.1', text: '<@U_BOT> hi' }, deps, interimLine: 'on it' });
+    await handleEvent({ event: { ...ask, ts: '3.2', text: '<@U_BOT> hi' }, deps });
+    assert.equal(seen[0].context.interimLine, 'on it');
+    assert.equal('interimLine' in seen[1].context, false);
+  } finally { s.close(); }
+});
+
+test('interim line: a failed interim post falls back to the default text so the hand-off still starts', async () => {
+  const s = setup({ failFirstPost: true });
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: { ...ctx, interimLine: 'looking' } });
+    assert.equal(result.kind, 'escalation');
+    assert.equal(s.log[1][1].text, 'starting now');
+  } finally { s.close(); }
+});

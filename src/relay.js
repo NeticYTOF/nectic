@@ -183,6 +183,25 @@ export function createRelay({
       const handoff = context.handoff === true;
       const threadTs = context.threadTs;
       const sentAt = now();
+
+      // The interim line goes first, before anything is read, stored, handed off or published: the
+      // caller's own short line when it supplied one, the configured default text otherwise. It is
+      // the heartbeat for the whole request and it is never edited into the answer.
+      const interimLine = typeof context.interimLine === 'string' ? context.interimLine.trim() : '';
+      const defaultLine = handoff
+        ? config.handoffStartedText || 'starting on this now. i will post the result here when it is done.'
+        : config.ackText || 'on it - thinking it through...';
+      let ackTs = '';
+      let interimTs = '';
+      const postOpening = async (text) => {
+        try {
+          const posted = await sequenceClient.chat.postMessage({ channel: event.channel, thread_ts: threadTs, text });
+          return (posted && posted.ts) || '';
+        } catch { return ''; }
+      };
+      if (interimLine) interimTs = await postOpening(interimLine);
+      ackTs = interimTs;
+
       db.createPingRequest({
         requestId,
         channelId: event.channel,
@@ -193,6 +212,11 @@ export function createRelay({
         question: typeof event.text === 'string' ? event.text : '',
         sentAt
       });
+      if (interimLine && !interimTs) log('interim_failed', { request_id: requestId });
+      if (interimTs) {
+        db.markAckPosted(requestId, interimTs);
+        log('interim_posted', { request_id: requestId, ms: now() - sentAt, ack_ts: interimTs, handoff });
+      }
 
       const payload = buildPingPayload({
         requestId,
@@ -206,42 +230,30 @@ export function createRelay({
       // The ack goes out before the ping leaves the box, on every transport: a
       // responder that answers in under a second must still find the ack message to
       // edit in place, otherwise the thread gets a second bubble.
-      // A hand-off posts its "started" line in this same slot, and it is not optional: if the
-      // line cannot be confirmed in the thread, the work is not handed off, so an ack can never
+      // A hand-off posts its opening line in this same slot, and it is not optional: if nothing
+      // can be confirmed in the thread, the work is not handed off, so an ack can never
       // sit silently while the main agent works.
-      // A hand-off that arrives with a real first answer opens with that answer instead: answer
+      // A hand-off that arrives with a real first answer posts it after the interim line: answer
       // first, then hand off. The answer is a finished message, so it is not recorded as the ack
       // slot (nothing may later edit it into a still-running line); the result posts as its own message.
       const firstAnswer = handoff && typeof context.firstAnswer === 'string' ? context.firstAnswer.trim() : '';
-      let ackTs = '';
       let answeredFirst = false;
       if (firstAnswer) {
-        try {
-          const opened = await sequenceClient.chat.postMessage({ channel: event.channel, thread_ts: threadTs, text: firstAnswer });
-          if (opened && opened.ts) {
-            ackTs = opened.ts;
-            answeredFirst = true;
-            log('handoff_first_answer_posted', { request_id: requestId, ms: now() - sentAt });
-          }
-        } catch {
+        const answerTs = await postOpening(firstAnswer);
+        if (answerTs) {
+          ackTs = ackTs || answerTs;
+          answeredFirst = true;
+          log('handoff_first_answer_posted', { request_id: requestId, ms: now() - sentAt });
+        } else {
           log('handoff_first_answer_failed', { request_id: requestId });
         }
       }
-      if (!answeredFirst) {
-        try {
-          const ack = await sequenceClient.chat.postMessage({
-            channel: event.channel,
-            thread_ts: threadTs,
-            text: handoff
-              ? config.handoffStartedText || 'starting on this now. i will post the result here when it is done.'
-              : config.ackText || 'on it - thinking it through...'
-          });
-          ackTs = (ack && ack.ts) || '';
-          if (ackTs) db.markAckPosted(requestId, ackTs);
-          log('ack_posted', { request_id: requestId, ms: now() - sentAt, ack_ts: ackTs, handoff });
-        } catch {
-          log('ack_failed', { request_id: requestId });
-        }
+      // Nothing is in the thread yet (no interim line supplied, or it and the answer both failed):
+      // the default text is the fallback.
+      if (!ackTs) {
+        ackTs = await postOpening(defaultLine);
+        if (ackTs) db.markAckPosted(requestId, ackTs);
+        log(ackTs ? 'ack_posted' : 'ack_failed', { request_id: requestId, ms: now() - sentAt, ack_ts: ackTs, handoff });
       }
       if (handoff) {
         if (!ackTs) {

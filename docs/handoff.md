@@ -3,13 +3,21 @@
 Off unless `HANDOFF_PREFIX` is set (for example `handoff:`). Only the owner can trigger it.
 
 1. Owner message starts with the prefix (a leading bot mention is allowed). The text is sent verbatim.
-2. `publishEscalation` runs as usual, with `context.handoff = true`. The ack slot carries the
+2. **Interim line first.** Before anything else happens on the request (before any db read or write,
+   before the hand-off is registered, before the publish) a short line the bot wrote itself goes out
+   in the thread. The caller supplies it as `context.interimLine` (`handleEvent({ event, deps, interimLine })`
+   forwards it, for every request, not just hand-offs). It is stored as the ack slot, so it is the
+   heartbeat while a long job runs; it is never edited to carry the answer. Order is always:
+   interim line, then the first answer if any, then the hand-off registration, then the result later as its own message.
+   If no interim line is supplied (or it is blank), or nothing at all could be posted, the default text
+   below is the fallback, so callers that do not send one behave as before.
+   `publishEscalation` runs as usual, with `context.handoff = true`. The default ack slot carries the
    started line (`HANDOFF_STARTED_TEXT`) instead of the ack text. If that line cannot be posted,
    nothing is published and the request is closed (`handoff_started_line_failed`).
    **Answer first.** If the caller supplies `context.firstAnswer` (the responder computes it; the
    relay does not call a model; `handleEvent({ event, deps, firstAnswer })` forwards it for hand-offs only),
-   that text is posted as the opening message instead of the started line, and the hand-off is
-   registered after it. It is not stored as the ack slot, so the still-running refresh never edits
+   that text is posted right after the interim line (or as the opening message when there is none, in
+   place of the started line), and the hand-off is registered after it. It is not stored as the ack slot, so the still-running refresh never edits
    it, and a publish failure posts `HANDOFF_EXPIRED_TEXT` as a new message rather than overwriting it.
    If the first answer cannot be posted, the started line is tried; if that fails too, the fallback below applies.
 3. The payload (ntfy or worker) carries `handoff: true` beside channel, thread_ts, requester and text.
