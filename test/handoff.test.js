@@ -8,22 +8,23 @@ import { createRelay } from '../src/relay.js';
 import { handleEvent } from '../src/handler.js';
 import { isHandoffRequest } from '../src/gates.js';
 
-function setup({ postFails = false, publishFails = false } = {}) {
+function setup({ postFails = false, publishFails = false, failFirstPost = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'nectic-handoff-'));
   const db = openDb(join(dir, 'nectic.db'));
   const clock = { t: 1000 };
   const log = [];
+  const flags = { down: false };
   let n = 0;
   const config = {
     ownerUserId: 'U_OWNER', botUserId: 'U_BOT', workspace: 'W1', relaySharedSecret: 's3cr3t',
-    handoffPrefix: 'handoff:', handoffStartedText: 'starting now', handoffExpiredText: 'started, no result',
+    handoffPrefix: 'handoff:', handoffStartedText: 'starting now', handoffExpiredText: 'started, no result', handoffStillRunningText: 'still working', handoffNotStartedText: 'could not start',
     handoffTimeoutMs: 600000, ackText: 'on it', ackTimeoutMs: 300000
   };
   const relay = createRelay({
     db, config,
     client: {
       chat: {
-        postMessage: async (m) => { log.push(['post', m]); if (postFails) throw new Error('slack down'); return { ok: true, ts: 'ts-' + (++n) }; },
+        postMessage: async (m) => { log.push(['post', m]); if (postFails || flags.down || (failFirstPost && log.filter(([k]) => k === 'post').length === 1)) throw new Error('slack down'); return { ok: true, ts: 'ts-' + (++n) }; },
         update: async (m) => { log.push(['update', m]); return { ok: true }; }
       }
     },
@@ -31,7 +32,7 @@ function setup({ postFails = false, publishFails = false } = {}) {
     publish: async ({ payload }) => { log.push(['publish', payload]); if (publishFails) throw new Error('transport down'); return { latencyMs: 5 }; },
     now: () => clock.t
   });
-  return { db, relay, config, log, clock, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { db, relay, config, log, flags, clock, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 const ask = { user: 'U_OWNER', channel: 'C1', ts: '1.1', text: 'handoff: pull the numbers\nand post them' };
 const ctx = { threadTs: '1.1', handoff: true };
@@ -102,17 +103,98 @@ test('if the publish fails after the started line, the line is corrected instead
   } finally { s.close(); }
 });
 
-test('a hand-off that never returns is closed out on the hand-off timeout, not the short ack timeout', async () => {
+test('expiry never closes a hand-off: it refreshes the line, advances handed_off_at, and the result can still land', async () => {
   const s = setup();
   try {
     const { requestId } = await s.relay.publishEscalation({ event: ask, context: ctx });
-    s.clock.t += 300001;
+    const startedAt = s.db.getPingRequest(requestId).handed_off_at;
+    s.clock.t += 600001;
     await s.relay.expireStale();
     assert.equal(s.db.getPingRequest(requestId).status, 'open');
-    s.clock.t += 300000;
+    assert.deepEqual(s.log.at(-1), ['update', { channel: 'C1', ts: 'ts-1', text: 'still working' }]);
+    assert.equal(s.db.getPingRequest(requestId).handed_off_at, s.clock.t);
+    assert.ok(s.clock.t > startedAt);
+    // Next sweep inside the interval does nothing; a full interval later refreshes again.
+    const before = s.log.length;
+    s.clock.t += 1000;
+    await s.relay.expireStale();
+    assert.equal(s.log.length, before);
+    s.clock.t += 600000;
+    await s.relay.expireStale();
+    assert.equal(s.log.length, before + 1);
+    assert.equal(s.db.getPingRequest(requestId).status, 'open');
+    // Eight-plus minutes in, the answer still lands as its own message.
+    const result = await reply(s, requestId, { text: 'the long answer' });
+    assert.equal(result.kind, 'reply');
+    assert.deepEqual(s.log.at(-1), ['post', { channel: 'C1', thread_ts: '1.1', text: 'the long answer' }]);
+  } finally { s.close(); }
+});
+
+test('a plain request with no hand-off still expires on the ack timeout', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: { ...ask, text: 'hello there' }, context: { threadTs: '1.1' } });
+    s.clock.t += 300001;
     await s.relay.expireStale();
     assert.equal(s.db.getPingRequest(requestId).status, 'expired');
-    assert.deepEqual(s.log.at(-1), ['update', { channel: 'C1', ts: 'ts-1', text: 'started, no result' }]);
+  } finally { s.close(); }
+});
+
+test('a late reply for an expired request posts as a new message in the stored thread, once', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: { ...ask, text: 'hello there' }, context: { threadTs: '1.1' } });
+    s.clock.t += 300001;
+    await s.relay.expireStale();
+    assert.equal(s.db.getPingRequest(requestId).status, 'expired');
+    const result = await reply(s, requestId, { text: 'eight minute answer' });
+    assert.equal(result.kind, 'late');
+    assert.deepEqual(s.log.at(-1), ['post', { channel: 'C1', thread_ts: '1.1', text: 'eight minute answer' }]);
+    // A replay is dropped rather than posted twice.
+    const before = s.log.length;
+    assert.deepEqual(await reply(s, requestId, { text: 'eight minute answer' }), { kind: 'dropped', reason: 'request' });
+    assert.equal(s.log.length, before);
+  } finally { s.close(); }
+});
+
+test('a late reply for an expired hand-off takes the same path, and a failed late post falls back to the old refusal', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: ask, context: ctx });
+    s.db.markPingExpired(requestId);
+    const result = await reply(s, requestId, { text: 'result' });
+    assert.equal(result.kind, 'late');
+    assert.deepEqual(s.log.at(-1), ['post', { channel: 'C1', thread_ts: '1.1', text: 'result' }]);
+  } finally { s.close(); }
+  const f = setup();
+  try {
+    const { requestId } = await f.relay.publishEscalation({ event: ask, context: ctx });
+    f.db.markPingExpired(requestId);
+    f.flags.down = true;
+    assert.deepEqual(await reply(f, requestId, { text: 'result' }), { kind: 'dropped', reason: 'request' });
+  } finally { f.close(); }
+});
+
+test('a delivered request is not answered again by a late reply', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: ask, context: ctx });
+    await reply(s, requestId, { text: 'result' });
+    const before = s.log.length;
+    assert.deepEqual(await reply(s, requestId, { text: 'result' }), { kind: 'dropped', reason: 'request' });
+    assert.equal(s.log.length, before);
+  } finally { s.close(); }
+});
+
+test('if the started line cannot be posted, a plain fallback line is posted and the unavailable reason is kept', async () => {
+  const s = setup({ failFirstPost: true });
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: ctx });
+    assert.deepEqual(result, { kind: 'unavailable', reason: 'handoff_started_line_failed' });
+    const posts = s.log.filter(([kind]) => kind === 'post');
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[1][1], { channel: 'C1', thread_ts: '1.1', text: 'could not start' });
+    assert.equal(s.log.some(([kind]) => kind === 'publish'), false);
   } finally { s.close(); }
 });
 

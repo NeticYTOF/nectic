@@ -69,7 +69,7 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, 
           messageId: body.message_id,
           isAckPresent
         });
-        const status = result.kind === 'reply' || result.kind === 'duplicate' ? 200
+        const status = result.kind === 'reply' || result.kind === 'duplicate' || result.kind === 'late' ? 200
           : result.kind === 'conflict' ? 409
             : result.reason === 'slack_rate_limited' ? 429
               : result.kind === 'forbidden' ? 403

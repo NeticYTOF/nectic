@@ -147,6 +147,33 @@ export function createRelay({
     return { kind: 'reply', requestId: id, sequence, final };
   }
 
+  // An answer that outlived its request still has to reach him. Only an expired request qualifies:
+  // a delivered one already got its answer, and posting again would double it. Returns null when
+  // there is nowhere to post or the post fails, so the caller falls through to the old refusal.
+  async function postLate({ request, text, partsIn, final }) {
+    if (!request.channel_id) return null;
+    const pieces = Array.isArray(partsIn) && partsIn.length > 0 ? partsIn : [text];
+    const valid = pieces.filter((piece) => typeof piece === 'string' && piece.length > 0);
+    if (valid.length === 0) return null;
+    let posted = 0;
+    try {
+      for (const piece of valid) {
+        const result = await timedAsync('slack_write_post', () => sequenceClient.chat.postMessage({
+          channel: request.channel_id, thread_ts: request.thread_ts, text: piece
+        }));
+        if (result?.ok === false) throw new Error('Slack write not accepted');
+        posted += 1;
+      }
+    } catch {
+      log('reply_late_failed', { request_id: request.request_id, parts_confirmed: posted });
+      return null;
+    }
+    // Close it so a replay is dropped instead of posting twice. A non-final stream piece leaves it open.
+    if (final !== false) db.markPingDelivered(request.request_id, now() - request.sent_at);
+    log('reply_late', { request_id: request.request_id, handoff: Boolean(request.handed_off_at), parts: posted });
+    return { kind: 'late', requestId: request.request_id, parts: posted };
+  }
+
   return {
     async publishEscalation({ event, context }) {
       if (!rateLimiter.allowPublish()) return { kind: 'rate_limited' };
@@ -200,6 +227,11 @@ export function createRelay({
         if (!ackTs) {
           db.markPingExpired(requestId);
           log('handoff_not_started', { request_id: requestId });
+          // He is waiting on this. Best effort: say so rather than leave the thread silent.
+          try {
+            await sequenceClient.chat.postMessage({ channel: event.channel, thread_ts: threadTs,
+              text: config.handoffNotStartedText || 'i could not start this one, so nothing was handed off. ping me again.' });
+          } catch { log('handoff_not_started_notice_failed', { request_id: requestId }); }
           return { kind: 'unavailable', reason: 'handoff_started_line_failed' };
         }
         db.markHandedOff(requestId, now());
@@ -232,13 +264,27 @@ export function createRelay({
       const handoffCutoff = now() - (config.handoffTimeoutMs || 1800000);
       const stale = [
         ...db.getStaleOpenPings(cutoff).map((row) => ({ row, text: config.ackExpiredText })),
-        ...(db.getStaleHandoffs?.(handoffCutoff) || []).map((row) => ({ row, text: config.handoffExpiredText }))
+        ...(db.getStaleHandoffs?.(handoffCutoff) || []).map((row) => ({ row, handoff: true }))
       ];
-      for (const { row, text } of stale) {
+      for (const { row, text, handoff } of stale) {
         if (inFlight.has(row.request_id) || db.getReplyStream?.(row.request_id) ||
             db.getPingRequest(row.request_id)?.status !== 'open') continue;
         inFlight.add(row.request_id);
         try {
+          if (handoff) {
+            // Work that was handed off may legitimately run long. Never close it: refresh the line
+            // and push handed_off_at forward so the next refresh is a full interval away.
+            try {
+              await sequenceClient.chat.update({ channel: row.channel_id, ts: row.ack_ts,
+                text: config.handoffStillRunningText || 'still working on this. the result will land here when it is done.' });
+            } catch (error) {
+              // Same text as the previous refresh is not a failure.
+              if (error?.data?.error !== 'message_not_changed') throw error;
+            }
+            db.markHandedOff(row.request_id, now());
+            log('handoff_still_running', { request_id: row.request_id });
+            continue;
+          }
           await sequenceClient.chat.update({
             channel: row.channel_id,
             ts: row.ack_ts,
@@ -272,6 +318,10 @@ export function createRelay({
         const request = typeof requestId === 'string' ? timedSync('db_request_lookup', () => db.getPingRequest(requestId)) : null;
         if (request?.status === 'open' && timedSync('db_legacy_claim_lookup', () => db.hasLegacyReplyClaim?.(requestId))) {
           return conflict('delivery_unverified');
+        }
+        if (request?.status === 'expired') {
+          const late = await postLate({ request, text, partsIn, final });
+          if (late) return late;
         }
         if (request && (sequence !== undefined || final !== undefined || relocate !== undefined)) {
           return await postSequence({ request, text, sequence, final, partsIn, isAckPresent, relocate });
