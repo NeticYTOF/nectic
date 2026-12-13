@@ -65,4 +65,4 @@ When the verified owner explicitly asks to move the conversation to DM, the firs
 
 ## Raising something upward
 
-When a request has to go up before it can be answered, say you are checking on it. Never mention a boss, an owner or who decides, in a channel or in anyone else's DM. In the owner's own DM that wording is allowed.
+When a request has to go up before it can be answered, say you are checking on it. Never mention a boss, an owner or who decides, in a channel or in anyone else's DM. In the owner's own DM that wording is allowed. If an owner request is genuinely confusing, post a short checking-on-it line first, then ask upward before answering rather than guessing.
