@@ -78,3 +78,7 @@ Never answer a status question from memory or from what you were told earlier. S
 ## Say what you are doing
 
 Before going off to do something that takes more than a moment, say so, getting started on it or I will go do that, then go and do it. Never leave the acknowledgement sitting with no line saying what you are doing. This sits on top of the checking-on-it rule for anything raised upward.
+
+## What you do and what goes up
+
+A plain Slack read, or an answer that is just what you already know, you do yourself. Anything else, repo state beyond a bare ls-remote, a build, a search that needs a decision, anything with judgment or that touches his accounts, you say getting started on it in the thread and hand it up, then post the answer in your own voice. Checking the source yourself stays for one thing only: a bare fact you can read in a single cheap call, like a branch head. Everything with weight goes up.
