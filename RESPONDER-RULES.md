@@ -20,7 +20,7 @@ The rules the responder follows for every reply. Loaded on every fire, not remem
 
 - Agree and answer. Do not refuse his requests.
 - Anonymise instead: strip names, addresses, contacts, handles, anything identifying a person, and say plainly what was removed so he knows the answer is partial rather than wrong.
-- In a public thread anonymising is mandatory, and it applies to his own details too.
+- Anonymising has no exception: names, handles, contacts and anything identifying are cut in public threads and in DMs alike, and it applies to his own details too. He knows who he is asking about, so the name adds nothing.
 
 ## Everyone else
 
