@@ -22,8 +22,6 @@ export async function handleEvent({ event, deps }) {
 
   deps.db.trackThread(channelId, threadTs, threadTs);
 
-  return deps.relay.publishEscalation({
-    event,
-    context: { threadTs, channelId, workspace: event.team_id || deps.config.workspace }
-  });
+  const args = { event, context: { threadTs, channelId, workspace: event.team_id || deps.config.workspace } };
+  return deps.coalescer ? deps.coalescer.add(args) : deps.relay.publishEscalation(args);
 }

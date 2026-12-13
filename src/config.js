@@ -78,6 +78,8 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     }),
     lazyReplyHistory: env.LAZY_REPLY_HISTORY === 'true',
     replyTimingEnabled: env.REPLY_TIMING_ENABLED === 'true',
+    // 0 keeps one request per message. 5000-10000 merges a burst in one thread into one request.
+    coalesceMs: Number(env.COALESCE_MS || 0),
     threadPollMs: Number(env.THREAD_POLL_MS || 30000),
     pingTransport: transport === 'worker' ? 'worker' : 'ntfy',
     workerUrl: (env.WORKER_URL || '').replace(/\/+$/, ''),

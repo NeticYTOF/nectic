@@ -75,3 +75,22 @@ test('/reply posts authenticated replies and malformed requests are rejected', a
   await handler({ ...request('/nope', actionBody), method: 'GET' }, missing);
   assert.equal(missing.status, 404);
 });
+
+test('conflict responses carry the next sequence and /actions is generated and secret-gated', async () => {
+  const handler = createReplyHandler({
+    relay: { postReply: async () => ({ kind: 'conflict', reason: 'sequence_required' }) },
+    actionDispatcher: { actions: () => ['post_message'] },
+    config: { relaySharedSecret: 's3cr3t' },
+    db: { getReplyStream: () => ({ next_sequence: 2 }) }
+  });
+  let res = response();
+  await handler(request('/reply', { request_id: 'req1', text: 'x' }), res);
+  assert.equal(res.status, 409);
+  assert.equal(res.payload.next_sequence, 2);
+  res = response();
+  await handler({ method: 'GET', url: '/actions', headers: { 'x-nectic-secret': 's3cr3t' } }, res);
+  assert.deepEqual(res.payload, { ok: true, actions: ['post_message'] });
+  res = response();
+  await handler({ method: 'GET', url: '/actions', headers: {} }, res);
+  assert.equal(res.status, 401);
+});

@@ -30,6 +30,13 @@ function actionStatus(result) {
 
 export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, config, timingEmit }) {
   const handle = async (req, res) => {
+    if (req.method === 'GET' && req.url === '/actions' && actionDispatcher) {
+      // Read from the dispatcher so a prompt never has to carry a hand-typed copy of the list.
+      const ok = sameSecret(req.headers['x-nectic-secret'], config?.relaySharedSecret);
+      res.writeHead(ok ? 200 : 401);
+      res.end(JSON.stringify(ok ? { ok: true, actions: actionDispatcher.actions() } : { ok: false, error: { code: 'unauthorized' } }));
+      return;
+    }
     if (req.method !== 'POST' || (req.url !== '/reply' && req.url !== '/action')) {
       res.writeHead(404);
       res.end();
@@ -69,7 +76,11 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, 
               : result.kind === 'unavailable' ? 503 : 202;
         replyTiming('relay_done', { status });
         res.writeHead(status);
-        res.end(JSON.stringify({ kind: result.kind, reason: result.reason || '' }));
+        // A conflict or duplicate is useless to a worker that cannot tell which sequence to send next.
+        const next = (result.kind === 'conflict' || result.kind === 'duplicate') && typeof body.request_id === 'string'
+          ? db?.getReplyStream?.(body.request_id)?.next_sequence ?? 0 : undefined;
+        res.end(JSON.stringify({ kind: result.kind, reason: result.reason || '',
+          ...(next !== undefined ? { next_sequence: next } : {}) }));
         return;
       }
 

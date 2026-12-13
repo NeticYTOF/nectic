@@ -8,6 +8,7 @@ import { selectPublish } from './ping-transport.js';
 import { createAckPresence } from './thread.js';
 import { startWorkerReplyLoop } from './worker-reply.js';
 import { shouldStartWorkerReplyLoop } from './worker-gate.js';
+import { createCoalescer } from './coalesce.js';
 import { handleEvent } from './handler.js';
 import { createReplyServer } from './reply-http.js';
 import { createActionDispatcher } from './actions.js';
@@ -46,11 +47,14 @@ if (shouldStartWorkerReplyLoop(config)) {
 const userClient = config.userToken ? new WebClient(config.userToken) : undefined;
 const actionDispatcher = createActionDispatcher({ config, client: app.client, userClient });
 
-const deps = { config, db, rateLimiter, relay };
+const coalescer = config.coalesceMs > 0
+  ? createCoalescer({ windowMs: config.coalesceMs, publish: (args) => relay.publishEscalation(args) })
+  : null;
+const deps = { config, db, rateLimiter, relay, coalescer };
 
 async function onEvent({ event }) {
   const result = await handleEvent({ event, deps });
-  if (result.kind !== 'escalation') log('event_skipped', { kind: result.kind, reason: result.reason || '' });
+  if (result.kind !== 'escalation' && result.kind !== 'coalesced') log('event_skipped', { kind: result.kind, reason: result.reason || '' });
 }
 
 app.event('app_mention', onEvent);
