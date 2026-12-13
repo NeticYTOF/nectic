@@ -18,7 +18,7 @@ function setup({ postFails = false, publishFails = false, failFirstPost = false 
   const config = {
     ownerUserId: 'U_OWNER', botUserId: 'U_BOT', workspace: 'W1', relaySharedSecret: 's3cr3t',
     handoffPrefix: 'handoff:', handoffStartedText: 'starting now', handoffExpiredText: 'started, no result', handoffStillRunningText: 'still working', handoffNotStartedText: 'could not start',
-    handoffTimeoutMs: 600000, ackText: 'on it', ackTimeoutMs: 300000
+    noticeIntervalMs: 600000, ackText: 'on it', stillRunningText: 'plain still working'
   };
   const relay = createRelay({
     db, config,
@@ -89,7 +89,7 @@ test('if the started line cannot be posted nothing is handed off and nothing is 
     const result = await s.relay.publishEscalation({ event: ask, context: ctx });
     assert.deepEqual(result, { kind: 'unavailable', reason: 'handoff_started_line_failed' });
     assert.equal(s.log.some(([kind]) => kind === 'publish'), false);
-    const [row] = s.db.getStaleOpenPings(Number.MAX_SAFE_INTEGER);
+    const [row] = s.db.getQuietOpenPings(Number.MAX_SAFE_INTEGER);
     assert.equal(row, undefined);
   } finally { s.close(); }
 });
@@ -103,17 +103,18 @@ test('if the publish fails after the started line, the line is corrected instead
   } finally { s.close(); }
 });
 
-test('expiry never closes a hand-off: it refreshes the line, advances handed_off_at, and the result can still land', async () => {
+test('the sweep never closes a hand-off: it refreshes the line once per interval and the result can still land', async () => {
   const s = setup();
   try {
     const { requestId } = await s.relay.publishEscalation({ event: ask, context: ctx });
     const startedAt = s.db.getPingRequest(requestId).handed_off_at;
+    assert.equal(s.db.getPingRequest(requestId).last_notice_at, null);
     s.clock.t += 600001;
     await s.relay.expireStale();
     assert.equal(s.db.getPingRequest(requestId).status, 'open');
     assert.deepEqual(s.log.at(-1), ['update', { channel: 'C1', ts: 'ts-1', text: 'still working' }]);
-    assert.equal(s.db.getPingRequest(requestId).handed_off_at, s.clock.t);
-    assert.ok(s.clock.t > startedAt);
+    assert.equal(s.db.getPingRequest(requestId).last_notice_at, s.clock.t);
+    assert.equal(s.db.getPingRequest(requestId).handed_off_at, startedAt);
     // Next sweep inside the interval does nothing; a full interval later refreshes again.
     const before = s.log.length;
     s.clock.t += 1000;
@@ -130,13 +131,17 @@ test('expiry never closes a hand-off: it refreshes the line, advances handed_off
   } finally { s.close(); }
 });
 
-test('a plain request with no hand-off still expires on the ack timeout', async () => {
+test('a plain request is not expired by age: it gets its own still-running line and still takes a reply', async () => {
   const s = setup();
   try {
     const { requestId } = await s.relay.publishEscalation({ event: { ...ask, text: 'hello there' }, context: { threadTs: '1.1' } });
-    s.clock.t += 300001;
+    s.clock.t += 86400000;
     await s.relay.expireStale();
-    assert.equal(s.db.getPingRequest(requestId).status, 'expired');
+    assert.equal(s.db.getPingRequest(requestId).status, 'open');
+    assert.deepEqual(s.log.at(-1), ['update', { channel: 'C1', ts: 'ts-1', text: 'plain still working' }]);
+    const result = await reply(s, requestId, { text: 'a day later' });
+    assert.equal(result.kind, 'reply');
+    assert.equal(s.db.getPingRequest(requestId).status, 'delivered');
   } finally { s.close(); }
 });
 
@@ -144,9 +149,7 @@ test('a late reply for an expired request posts as a new message in the stored t
   const s = setup();
   try {
     const { requestId } = await s.relay.publishEscalation({ event: { ...ask, text: 'hello there' }, context: { threadTs: '1.1' } });
-    s.clock.t += 300001;
-    await s.relay.expireStale();
-    assert.equal(s.db.getPingRequest(requestId).status, 'expired');
+    s.db.markPingExpired(requestId); // what an older build's timer did
     const result = await reply(s, requestId, { text: 'eight minute answer' });
     assert.equal(result.kind, 'late');
     assert.deepEqual(s.log.at(-1), ['post', { channel: 'C1', thread_ts: '1.1', text: 'eight minute answer' }]);

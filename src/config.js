@@ -90,12 +90,12 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     // is routed through the normal escalation as a hand-off: a "started" line now, the result later.
     handoffPrefix: (env.HANDOFF_PREFIX || '').trim(),
     handoffStartedText: env.HANDOFF_STARTED_TEXT || 'starting on this now. i will post the result here when it is done.',
-    handoffTimeoutMs: Number(env.HANDOFF_TIMEOUT_MS || 1800000),
+    // How often a long-open request's bubble is refreshed to say it is still running. Closes nothing.
+    noticeIntervalMs: Number(env.STILL_RUNNING_INTERVAL_MS || env.HANDOFF_TIMEOUT_MS || 1800000),
+    stillRunningText: env.STILL_RUNNING_TEXT || 'still working on this. the answer will land here when it is done.',
     handoffStillRunningText: env.HANDOFF_STILL_RUNNING_TEXT || 'still working on this. the result will land here when it is done.',
     handoffNotStartedText: env.HANDOFF_NOT_STARTED_TEXT || 'i could not start this one, so nothing was handed off. ping me again.',
     handoffExpiredText: env.HANDOFF_EXPIRED_TEXT || 'this one was started but no result came back, so nothing more to post. ping me again if you still need it.',
-    ackTimeoutMs: Number(env.ACK_TIMEOUT_MS || 300000),
-    ackText: env.ACK_TEXT || 'on it - thinking it through...',
-    ackExpiredText: env.ACK_EXPIRED_TEXT || 'no answer came back for this one, so nothing to post. ping me again if you still need it.'
+    ackText: env.ACK_TEXT || 'on it - thinking it through...'
   });
 }

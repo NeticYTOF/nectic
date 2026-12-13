@@ -31,7 +31,7 @@ every mention and every dm goes through `handleEvent`. it skips its own messages
 
 how we handle threads and replies ([`src/db.js`](src/db.js))
 
-two tables do the remembering. `threads` is every thread its following, keyed by channel and thread ts. `ping_requests` is one row per message that needs an answer: who asked, which channel and thread, the original message, the ts of the acknowledgement it posted, and a status that starts as `open` and ends as `delivered` or `expired`. a reply only lands if it matches an open row.
+two tables do the remembering. `threads` is every thread its following, keyed by channel and thread ts. `ping_requests` is one row per message that needs an answer: who asked, which channel and thread, the original message, the ts of the acknowledgement it posted, and a status that starts as `open` and ends as `delivered`. (`expired` now only marks a request that never started, or one closed by an older build.) a reply only lands if it matches an open row.
 
 how we send slack update([`src/relay.js`](src/relay.js), [`src/thread.js`](src/thread.js))
 
@@ -40,7 +40,7 @@ how we send slack update([`src/relay.js`](src/relay.js), [`src/thread.js`](src/t
 3. when a reply comes back for an open request, it checks the acknowledgement is still in the thread
 4. part one of the reply goes in with `chat.update` on the acknowledgement, so you see one message change instead of two bubbles
 5. any further parts go out with `chat.postMessage` in the same thread, in order
-6. the row flips to `delivered`. if nothing comes back before the timeout, the acknowledgement gets edited to say there was no answer and the row flips to `expired`
+6. the row flips to `delivered`. there is no timeout: a request that stays open a long time has its acknowledgement edited to say the work is still running, once per interval, and it stays open until a real answer arrives
 
 duplicates and stale replies are dropped instead of posted.
 

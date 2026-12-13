@@ -147,8 +147,9 @@ export function createRelay({
     return { kind: 'reply', requestId: id, sequence, final };
   }
 
-  // An answer that outlived its request still has to reach him. Only an expired request qualifies:
-  // a delivered one already got its answer, and posting again would double it. Returns null when
+  // An answer that outlived its request still has to reach him. Only an expired request qualifies
+  // (one closed by an older build's timer, or by a failed start): a delivered one already got its
+  // answer, and posting again would double it. Returns null when
   // there is nowhere to post or the post fails, so the caller falls through to the old refusal.
   async function postLate({ request, text, partsIn, final }) {
     if (!request.channel_id) return null;
@@ -259,41 +260,30 @@ export function createRelay({
       return { kind: 'escalation', requestId, publishMs: latencyMs, ackTs, ...(handoff ? { handoff: true } : {}) };
     },
 
+    // Despite the name, this closes nothing. A request stays open until a real answer arrives. A
+    // request that has been open a long time gets its bubble refreshed to say the work is still
+    // running, once per interval (last_notice_at moves forward, so the next sweep skips it).
     async expireStale() {
-      const cutoff = now() - (config.ackTimeoutMs || 300000);
-      const handoffCutoff = now() - (config.handoffTimeoutMs || 1800000);
-      const stale = [
-        ...db.getStaleOpenPings(cutoff).map((row) => ({ row, text: config.ackExpiredText })),
-        ...(db.getStaleHandoffs?.(handoffCutoff) || []).map((row) => ({ row, handoff: true }))
-      ];
-      for (const { row, text, handoff } of stale) {
+      const interval = config.noticeIntervalMs || 1800000;
+      for (const row of db.getQuietOpenPings(now() - interval)) {
         if (inFlight.has(row.request_id) || db.getReplyStream?.(row.request_id) ||
             db.getPingRequest(row.request_id)?.status !== 'open') continue;
         inFlight.add(row.request_id);
         try {
-          if (handoff) {
-            // Work that was handed off may legitimately run long. Never close it: refresh the line
-            // and push handed_off_at forward so the next refresh is a full interval away.
-            try {
-              await sequenceClient.chat.update({ channel: row.channel_id, ts: row.ack_ts,
-                text: config.handoffStillRunningText || 'still working on this. the result will land here when it is done.' });
-            } catch (error) {
-              // Same text as the previous refresh is not a failure.
-              if (error?.data?.error !== 'message_not_changed') throw error;
-            }
-            db.markHandedOff(row.request_id, now());
-            log('handoff_still_running', { request_id: row.request_id });
-            continue;
+          try {
+            await sequenceClient.chat.update({ channel: row.channel_id, ts: row.ack_ts,
+              text: row.handed_off_at
+                ? config.handoffStillRunningText || 'still working on this. the result will land here when it is done.'
+                : config.stillRunningText || 'still working on this. the answer will land here when it is done.' });
+          } catch (error) {
+            // Same text as the previous refresh is not a failure.
+            if (error?.data?.error !== 'message_not_changed') throw error;
           }
-          await sequenceClient.chat.update({
-            channel: row.channel_id,
-            ts: row.ack_ts,
-            text: text || 'no answer came back for this one, so nothing to post.'
-          });
-          db.markPingExpired(row.request_id);
-          log('ack_expired', { request_id: row.request_id });
+          db.markNoticePosted(row.request_id, now());
+          log('still_running_notice', { request_id: row.request_id, handoff: Boolean(row.handed_off_at) });
         } catch {
-          log('ack_expire_failed', { request_id: row.request_id });
+          // Leave last_notice_at alone so the next sweep tries again.
+          log('still_running_notice_failed', { request_id: row.request_id });
         } finally {
           inFlight.delete(row.request_id);
         }

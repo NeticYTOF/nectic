@@ -42,6 +42,8 @@ Not fixed. Two callers use `conversations.replies`:
   2N calls a minute; past roughly 25 tracked threads that exceeds a Tier 3 budget of
   about 50 a minute. Errors are caught and logged as `thread_poll_error`, with no
   backoff and no `Retry-After` handling, and the thread list only grows.
+- Neither caller handles a partial read: a thread longer than the page, or a call that fails midway, is
+  treated as the whole history (poller) or as unavailable (reply path).
 - `isAckPresent` in `src/thread.js`, on the reply path. It is already bounded
   (no retries, 15 s timeout, `rejectRateLimitedCalls`) and returns `slack_rate_limited`;
   `LAZY_REPLY_HISTORY` skips it for the owner's DM.

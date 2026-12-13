@@ -112,17 +112,32 @@ test('one message per request: the acknowledgement is edited into the reply', as
   } finally { s.close(); }
 });
 
-test('unanswered request turns the acknowledgement into an honest line after the window', async () => {
+test('nothing expires a request: an aged plain request gets a still-running line once per interval and stays open', async () => {
   const s = setup();
   try {
     const ping = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    s.config.noticeIntervalMs = 300000;
     await s.relay.expireStale();
     assert.equal(s.updated.length, 0);
     s.clock.t += 300001;
     await s.relay.expireStale();
     assert.equal(s.updated.length, 1);
     assert.equal(s.updated[0].ts, 'ack-1');
-    assert.equal(s.db.getPingRequest(ping.requestId).status, 'expired');
+    assert.match(s.updated[0].text, /still working/);
+    assert.equal(s.db.getPingRequest(ping.requestId).status, 'open');
+    assert.equal(s.db.getPingRequest(ping.requestId).last_notice_at, s.clock.t);
+    // Not on a loop: a sweep inside the interval posts nothing.
+    s.clock.t += 1000;
+    await s.relay.expireStale();
+    assert.equal(s.updated.length, 1);
+    // Days later the request is still open and the answer edits the bubble in place.
+    s.clock.t += 3 * 86400000;
+    await s.relay.expireStale();
+    assert.equal(s.db.getPingRequest(ping.requestId).status, 'open');
+    const reply = await s.relay.postReply({ requestId: ping.requestId, text: 'late but real', secret: 's3cr3t', from: 'receiver@example.com' });
+    assert.equal(reply.kind, 'reply');
+    assert.deepEqual(s.updated.at(-1), { channel: 'C1', ts: 'ack-1', text: 'late but real' });
+    assert.equal(s.db.getPingRequest(ping.requestId).status, 'delivered');
   } finally { s.close(); }
 });
 
