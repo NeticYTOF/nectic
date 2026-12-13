@@ -229,6 +229,56 @@ class SearchTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
+    def test_loopback_bulk_batches_match_only_after_fetch_and_obeys_cap(self):
+        calls = []
+
+        class SlackDouble(BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                args = parse_qs(url.query)
+                calls.append((url.path, args))
+                if url.path.endswith('/users.conversations'):
+                    data = {'ok': True, 'channels': [{'id': 'C1'}]}
+                elif url.path.endswith('/chat.getPermalink'):
+                    data = {'ok': True, 'permalink': 'https://fixture.slack.com/archives/C1/p20000000'}
+                elif 'cursor' in args:
+                    data = {'ok': True, 'messages': [{'ts': '20.000000', 'user': 'U1', 'text': 'Zine launch'},
+                                                     {'ts': '19.000000', 'user': 'U2', 'text': 'welcome message'}],
+                            'response_metadata': {'next_cursor': 'last'}}
+                else:
+                    data = {'ok': True, 'messages': [{'ts': '22.000000', 'text': 'irrelevant'}],
+                            'response_metadata': {'next_cursor': 'next'}}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), SlackDouble) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                api = searcher.slack_client('local-test', api_root=f'http://127.0.0.1:{server.server_port}/api/')
+                report = searcher.search(api, '', channel='C1', oldest='10', latest='24', include_content=True,
+                                         bulk_terms=('zine', 'welcome'), max_messages=2)
+                self.assertEqual(report['messages_buffered'], 2)
+                self.assertTrue(report['capped'])
+                self.assertFalse(report['coverage']['exhausted_history'])
+                self.assertEqual(report['coverage']['resume_history']['latest'], '20.000000')
+                self.assertNotIn('cursor', report['coverage']['resume_history'])
+                self.assertEqual([row['text'] for row in report['hits']], ['Zine launch'])
+                self.assertEqual(report['hits'][0]['user_id'], 'U1')
+                self.assertEqual(report['hits'][0]['permalink'], 'https://fixture.slack.com/archives/C1/p20000000')
+                self.assertEqual([method for method, _ in calls], ['/api/users.conversations',
+                    '/api/conversations.history', '/api/conversations.history', '/api/chat.getPermalink'])
+                self.assertNotIn('zine', str(calls))
+                self.assertNotIn('welcome', str(calls))
+                self.assertEqual(calls[1][1]['limit'], ['2'])
+            finally:
+                server.shutdown()
+                worker.join()
+
 
 if __name__ == '__main__':
     unittest.main()

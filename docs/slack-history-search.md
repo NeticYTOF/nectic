@@ -42,3 +42,13 @@ Ranges are inclusive Slack timestamps or UTC calendar dates, up to 366 days. The
 On a stop, `searched[].oldest_seen_ts` reports the furthest timestamp seen, and `searched[].resume_history` has the next cursor or fallback `latest` timestamp if Slack gave a usable continuation. Pass the returned channel, oldest, and latest unchanged, using the cursor as the final argument after the page cap if present. A fallback timestamp is inclusive: de-duplicate the boundary by channel and timestamp across calls. A resumed response alone is never reported as complete for the whole range. Report Slack errors or a missing continuation instead of promising coverage.
 
 `pins` lists pinned message text, even if the message is outside the normal lookback. It requires the bot's `pins:read` scope; if Slack reports `missing_scope`, the JSON names `required_scope: pins:read`. It excludes pinned files and legacy file comments. The ordinary owner-request, private-delivery and untrusted-content rules still apply to every result.
+
+## Bulk keyword lookup
+
+```sh
+scripts/history-reach.sh "$request_id" bulk C0123456789 2026-09-01 2026-12-01 'zine'
+```
+
+When the exact day is unknown, use bulk instead of iterating keyword pages through the responder. One invocation requests up to 200 messages per Slack API page, buffers the bounded results, and then filters them locally. Slack may impose smaller page sizes or stricter rate limits; the command never bypasses them or retries a 429. The wrapper caps at 2,000 unique messages, 8 MB, 15 seconds and 12 history pages by default. The command returns only matches (up to 50), with timestamp, text, Slack author ID when available, and actual Slack permalink when the remaining call/time budget allows. If a link is unavailable the hit says why rather than guessing a URL. No term is sent to Slack. The direct Python CLI accepts up to seven extra OR terms as repeated `--bulk-term` options, in addition to the first term. This is for one joined channel's top-level history, not time-unbounded, multi-channel or thread search.
+
+`coverage` reports the requested bounds, newest and oldest message seen, whether the history pages ran to exhaustion, and where to resume. This is observed coverage, not a guarantee every deleted, inaccessible, or threaded message was read. A cap partway through a page yields an inclusive timestamp boundary instead of a cursor that would skip unread messages. The range/deep pager and direct thread and pins modes remain available separately.

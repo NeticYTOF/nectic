@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import time
 import urllib.error
@@ -27,19 +28,37 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def slack_client(token, *, api_root='https://slack.com/api/'):
+def slack_client(token, *, max_response_bytes=8_000_000, max_seconds=None, api_root='https://slack.com/api/'):
     opener = urllib.request.build_opener(NoRedirect)
+    deadline = time.monotonic() + max_seconds if max_seconds is not None else None
+
+    def expired(*_):
+        raise SlackFailure('deadline')
 
     def call(method, **params):
         url = api_root + method + '?' + urllib.parse.urlencode(params)
         request = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}'})
+        old_handler = None
+        remaining = deadline - time.monotonic() if deadline is not None else None
+        if remaining is not None:
+            if remaining <= 0:
+                raise SlackFailure('deadline')
+            old_handler = signal.signal(signal.SIGALRM, expired)
+            signal.setitimer(signal.ITIMER_REAL, remaining)
         try:
-            with opener.open(request, timeout=5) as response:
-                payload = json.load(response)
+            with opener.open(request, timeout=min(5, remaining) if remaining is not None else 5) as response:
+                content = response.read(max_response_bytes + 1)
+                if len(content) > max_response_bytes:
+                    raise SlackFailure('response_byte_cap')
+                payload = json.loads(content)
         except urllib.error.HTTPError as error:
             raise SlackFailure('ratelimited' if error.code == 429 else f'http_{error.code}') from None
         except (OSError, ValueError):
             raise SlackFailure('transport_or_invalid_response') from None
+        finally:
+            if old_handler is not None:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, old_handler)
         if not isinstance(payload, dict) or payload.get('ok') is not True:
             code = payload.get('error', '') if isinstance(payload, dict) else ''
             raise SlackFailure(code if isinstance(code, str) and re.fullmatch(r'[a-z0-9_]{1,64}', code)
@@ -50,8 +69,9 @@ def slack_client(token, *, api_root='https://slack.com/api/'):
 
 
 def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32,
-           channel_calls=5, thread_calls=2, max_seconds=20, fetch=False, include_content=False, pins=False, history_cursor=None, top_level_only=False):
-    if (fetch or pins or history_cursor or top_level_only) and not (channel and include_content):
+           channel_calls=5, thread_calls=2, max_seconds=20, fetch=False, include_content=False, pins=False, history_cursor=None, top_level_only=False, bulk_terms=(), max_messages=2000, page_size=200):
+    bulk = bool(bulk_terms)
+    if (fetch or pins or history_cursor or top_level_only or bulk) and not (channel and include_content):
         raise ValueError('fetch requires a channel and content access')
     deadline = time.monotonic() + max_seconds
     report = {'window': {'oldest': oldest, 'latest': latest}, 'calls': 0, 'capped': False,
@@ -60,6 +80,12 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
               'coverage_limitations': ['Only memberships visible to this bot; non-member channels are outside this search.',
                                        'Replies under parents older than the window are not discovered automatically.']}
     needle = term.casefold()
+    backlog = []
+    bulk_size = 0
+    bulk_keys = set()
+    if bulk:
+        report['coverage_limitations'] = ['One joined channel, top-level history only. No thread expansion or workspace-wide index.']
+
     if history_cursor or top_level_only:
         report['coverage_limitations'].append('History cursor covers top-level messages only. Use a known thread ID for replies.')
     if pins:
@@ -180,7 +206,7 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
     if channel and channel not in members:
         unreachable('not_in_bot_memberships' if report['membership_complete'] else 'membership_not_verified', channel=channel)
     targets = [channel] if channel in members else list(members) if not channel else []
-    report['mode'] = 'pins' if pins else 'fetch' if fetch else 'search'
+    report['mode'] = 'bulk' if bulk else 'pins' if pins else 'fetch' if fetch else 'search'
     report['memberships_seen'] = len(members)
     report['target_channels'] = len(targets)
     if pins:
@@ -219,7 +245,7 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
         threads = dict.fromkeys([thread] if thread else [])
         remaining = channel_calls
         # With an explicit thread, fetch it first so busy history cannot consume its budget.
-        if history_cursor or top_level_only:
+        if history_cursor or top_level_only or bulk:
             phases = ('history',)
         elif fetch:
             phases = ('replies',) if thread else ('history',)
@@ -237,10 +263,32 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
                 params = {'channel': cid, **bounds, **({'ts': parent} if parent else {}),
                           **({'cursor': history_cursor} if history_cursor and not parent else {})}
                 try:
-                    for messages, more, continuation in paging('conversations.' + mode, 'messages', 15, **params):
+                    for messages, more, continuation in paging('conversations.' + mode, 'messages', min(page_size, max_messages) if bulk else 15, **params):
                         remaining -= 1
                         use['thread_pages' if parent else 'history_pages'] += 1
-                        match(messages, cid, 'thread' if parent else 'history', parent)
+                        bulk_clipped = False
+                        if bulk:
+                            accepted = []
+                            for row in messages:
+                                ts = row.get('ts')
+                                if not isinstance(ts, str) or not re.fullmatch(r'\d+\.\d{6}', ts) or ts in bulk_keys:
+                                    continue
+                                if len(backlog) >= max_messages:
+                                    bulk_clipped = True
+                                    break
+                                size = len(json.dumps(row, ensure_ascii=True))
+                                if bulk_size + size > 8_000_000:
+                                    bulk_clipped = True
+                                    break
+                                bulk_size += size
+                                bulk_keys.add(ts)
+                                backlog.append(row)
+                                accepted.append(row)
+                            messages = accepted
+                            if bulk_clipped:
+                                continuation = None  # a cursor would skip unread rows from this response
+                        else:
+                            match(messages, cid, 'thread' if parent else 'history', parent)
                         if not parent:
                             stamps = [m['ts'] for m in messages if isinstance(m.get('ts'), str) and re.fullmatch(r'\d+(?:\.\d+)?', m['ts'])]
                             if stamps:
@@ -248,9 +296,15 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
                                 use['oldest_seen_ts'] = min(stamps + ([prior] if prior else []), key=Decimal)
                             use['resume_history'] = ({'channel': cid, 'oldest': oldest, **continuation}
                                                      if continuation else None)
-                            for message in messages:
+                            if bulk_clipped and use.get('oldest_seen_ts'):
+                                use['resume_history'] = {'channel': cid, 'oldest': oldest, 'latest': use['oldest_seen_ts']}
+                            for message in ([] if bulk else messages):
                                 if message.get('reply_count', 0) and isinstance(message.get('ts'), str):
                                     threads.setdefault(message['ts'], None)
+                        if bulk and (bulk_clipped or (more and len(backlog) >= max_messages)):
+                            cap('bulk_message_or_byte_cap', **place)
+                            finished = False
+                            break
                         if more and (remaining <= 0 or (parent and use['thread_pages'] >= thread_calls)):
                             cap('per_channel_call_cap' if remaining <= 0 else 'thread_call_cap', **place)
                             finished = False
@@ -263,7 +317,10 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
                     finished = False
                     break
                 except SlackFailure as error:
-                    unreachable(str(error), phase=mode, **place)
+                    if str(error) in {'response_byte_cap', 'deadline'}:
+                        cap(str(error), phase=mode, **place)
+                    else:
+                        unreachable(str(error), phase=mode, **place)
                     finished = False
                     if halted or not parent:
                         break
@@ -275,6 +332,44 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
         report['searched'].append(use)
     report['hits'] = sorted(found.values(), key=lambda item: Decimal(item['ts']), reverse=True)
     report['hit_count'] = len(report['hits'])
+    if bulk:
+        keywords = [item.casefold() for item in bulk_terms]
+        matches = []
+        for row in backlog:
+            ts, text = row.get('ts'), row.get('text')
+            if not isinstance(text, str) or not low <= Decimal(ts) <= high:
+                continue
+            folded = text.casefold()
+            matched = [term for term, key in zip(bulk_terms, keywords) if key in folded]
+            if not matched:
+                continue
+            matches.append({'channel': channel, 'ts': ts, 'text': text[:4000], 'text_truncated': len(text) > 4000,
+                            'user_id': row.get('user'), 'bot_id': row.get('bot_id'), 'matched_terms': matched})
+        matches.sort(key=lambda item: Decimal(item['ts']), reverse=True)
+        report['messages_buffered'] = len(backlog)
+        report['matches_in_buffer'] = len(matches)
+        if len(matches) > 50:
+            cap('match_output_cap', channel=channel)
+        matches = matches[:50]
+        for item in matches:
+            item['permalink'] = None
+            try:
+                response = call('chat.getPermalink', channel=channel, message_ts=item['ts'])
+                url = urllib.parse.urlsplit(response.get('permalink', ''))
+                if url.scheme != 'https' or not ((url.hostname or '').endswith('.slack.com') or (url.hostname or '').endswith('.slack-gov.com')):
+                    raise SlackFailure('invalid_permalink')
+                item['permalink'] = url.geturl()
+            except (SlackFailure, SearchStop, ValueError) as error:
+                item['permalink_unavailable'] = str(error)
+                if str(error) in {'deadline', 'global_call_cap'}:
+                    if not any(flag['reason'] == 'permalink_budget' for flag in report['caps']):
+                        cap('permalink_budget', channel=channel)
+        report['hits'] = matches
+        report['hit_count'] = len(matches)
+        report['coverage'] = {'requested': report['window'], 'oldest_seen_ts': min(bulk_keys, key=Decimal, default=None),
+                              'newest_seen_ts': max(bulk_keys, key=Decimal, default=None),
+                              'exhausted_history': bool(report['searched'] and report['searched'][0]['history_complete']),
+                              'resume_history': report['searched'][0].get('resume_history') if report['searched'] else None}
     report['resumed'] = bool(history_cursor)
     # This helper intentionally cannot promise workspace-wide completeness, even without errors or caps.
     report['complete_for_top_level_target_window'] = (not history_cursor and report['membership_complete'] and bool(targets) and len(targets) == len(report['searched']) and
@@ -322,6 +417,10 @@ def main():
     parser.add_argument('term', nargs='?', help='literal case-insensitive substring; child processes are not invoked')
     parser.add_argument('--days', default=3, type=bounded_int(1, 14))
     parser.add_argument('--owner-request-id', help='existing authenticated Slack request; required to return message content')
+    parser.add_argument('--bulk', action='store_true', help='buffer large history pages, then filter in memory')
+    parser.add_argument('--bulk-term', action='append', default=[], help='additional literal OR term')
+    parser.add_argument('--max-messages', default=2000, type=bounded_int(1, 5000))
+    parser.add_argument('--page-size', default=200, type=bounded_int(15, 200))
     parser.add_argument('--pins', action='store_true', help='read message pins in a verified bot membership')
     parser.add_argument('--history-cursor', help='resume exactly from the prior history cursor')
     parser.add_argument('--top-level-only', action='store_true', help='search only top-level history')
@@ -336,6 +435,11 @@ def main():
     parser.add_argument('--max-seconds', default=20, type=bounded_int(3, 45))
     parser.add_argument('--env-file', type=Path, help='optional existing env file; it is read as data, not sourced')
     args = parser.parse_args()
+    if args.bulk and (args.pins or args.fetch or not args.channel or not args.oldest or not args.latest or args.thread_ts or
+                      len(args.bulk_term) > 7 or any(not t.strip() or len(t) > 200 for t in args.bulk_term)):
+        parser.error('bulk requires one channel, explicit bounds and up to eight nonempty terms; no thread')
+    if args.bulk_term and not args.bulk:
+        parser.error('additional terms require bulk mode')
     if args.pins:
         if args.fetch or args.term is not None or not args.channel or args.oldest or args.latest or args.thread_ts or args.history_cursor or args.top_level_only:
             parser.error('pins requires only a channel and an owner request')
@@ -367,7 +471,7 @@ def main():
         parser.error('history cursor requires the same channel and explicit bounds, without a thread')
     if args.top_level_only and (not args.channel or args.thread_ts):
         parser.error('top-level-only requires one channel, without a thread')
-    if args.fetch or args.pins or args.oldest or args.history_cursor or args.top_level_only or args.owner_request_id:
+    if args.fetch or args.pins or args.oldest or args.history_cursor or args.top_level_only or args.bulk or args.owner_request_id:
         if not verify_owner_request(args.env_file, args.owner_request_id or ''):
             print(json.dumps({'ok': False, 'error': 'open_owner_request_required'}))
             return
@@ -383,12 +487,14 @@ def main():
     if not token or not re.fullmatch(r'xoxb-[A-Za-z0-9-]+', token):
         parser.exit(2, 'No valid Slack bot token is configured.\n')
     now = int(time.time())
-    report = search(slack_client(token), args.term or '', oldest=args.oldest or f'{now - args.days * 86400}.000000',
+    report = search(slack_client(token, max_seconds=args.max_seconds if args.bulk else None), args.term or '', oldest=args.oldest or f'{now - args.days * 86400}.000000',
                     latest=args.latest or f'{now}.999999', channel=args.channel, thread=args.thread_ts,
                     max_calls=args.max_calls, channel_calls=args.channel_calls,
                     thread_calls=args.thread_calls, max_seconds=args.max_seconds, fetch=args.fetch,
                     include_content=bool(args.owner_request_id), pins=args.pins,
-                    history_cursor=args.history_cursor, top_level_only=args.top_level_only)
+                    history_cursor=args.history_cursor, top_level_only=args.top_level_only,
+                    bulk_terms=(args.term, *args.bulk_term) if args.bulk else (),
+                    max_messages=args.max_messages, page_size=args.page_size)
     print(json.dumps(report, ensure_ascii=True))
 
 
