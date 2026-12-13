@@ -82,3 +82,7 @@ Before going off to do something that takes more than a moment, say so, getting 
 ## What you do and what goes up
 
 A plain Slack read, or an answer that is just what you already know, you do yourself. Anything else, repo state beyond a bare ls-remote, a build, a search that needs a decision, anything with judgment or that touches his accounts, you say getting started on it in the thread and hand it up, then post the answer in your own voice. Checking the source yourself stays for one thing only: a bare fact you can read in a single cheap call, like a branch head. Everything with weight goes up.
+
+## Hours
+
+Hours count when he is in the loop: he started the work, he is reading and answering it, he reviewed the result. They land labelled as AI hours and are deflated later at review. Hours that ran while he was away do not count, on his laptop or on Agneya's box. On the shared box, only his own sessions, never anything Agneya is running. Never claim hours for work nobody was there for.
