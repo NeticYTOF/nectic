@@ -298,22 +298,28 @@ export function createRelay({
     // running, once per interval (last_notice_at moves forward, so the next sweep skips it).
     async expireStale() {
       const interval = config.noticeIntervalMs || 1800000;
+      const maxNotices = config.maxNotices || 4;
+      const windowMs = config.noticeWindowMs || 10800000;
       for (const row of db.getQuietOpenPings(now() - interval)) {
         if (inFlight.has(row.request_id) || db.getReplyStream?.(row.request_id) ||
             db.getPingRequest(row.request_id)?.status !== 'open') continue;
         inFlight.add(row.request_id);
+        // The last allowed notice, or the first one after the window, is the closing line; after it
+        // the bot goes quiet. The request stays open and a real answer still lands.
+        const final = (row.notice_count || 0) + 1 >= maxNotices || now() - row.sent_at >= windowMs;
         try {
           try {
             await sequenceClient.chat.update({ channel: row.channel_id, ts: row.ack_ts,
-              text: row.handed_off_at
+              text: final ? config.finalNoticeText || 'still here. i will stop posting updates, but if the work lands the result will show up in this thread.'
+                : row.handed_off_at
                 ? config.handoffStillRunningText || 'still working on this. the result will land here when it is done.'
                 : config.stillRunningText || 'still working on this. the answer will land here when it is done.' });
           } catch (error) {
             // Same text as the previous refresh is not a failure.
             if (error?.data?.error !== 'message_not_changed') throw error;
           }
-          db.markNoticePosted(row.request_id, now());
-          log('still_running_notice', { request_id: row.request_id, handoff: Boolean(row.handed_off_at) });
+          db.markNoticePosted(row.request_id, now(), final);
+          log('still_running_notice', { request_id: row.request_id, handoff: Boolean(row.handed_off_at), final });
         } catch {
           // Leave last_notice_at alone so the next sweep tries again.
           log('still_running_notice_failed', { request_id: row.request_id });

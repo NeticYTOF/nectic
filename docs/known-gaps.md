@@ -72,3 +72,10 @@ merges a burst of messages using the first message's `event` and `context`
   double answer. (Late replies only post for `expired` requests, never `delivered`, for this reason.)
 - `src/index.js` calls `createEmailRelay` without importing it. Only reached when
   `EMAIL_RELAY_ENABLED=true`.
+
+## Zombie reply streams
+
+Not fixed, being decided separately. A stream that opens a `reply_stream` row and never sends
+its final piece stays open forever. Everything keyed on "no reply_stream row" then skips it:
+the still-running notice sweep, the local queue reader, and the legacy reply path. So the request
+gets no more notices and is never re-offered to a reader, and nothing reaps the row.

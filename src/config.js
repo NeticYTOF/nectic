@@ -92,6 +92,11 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     handoffStartedText: env.HANDOFF_STARTED_TEXT || 'starting on this now. i will post the result here when it is done.',
     // How often a long-open request's bubble is refreshed to say it is still running. Closes nothing.
     noticeIntervalMs: Number(env.STILL_RUNNING_INTERVAL_MS || env.HANDOFF_TIMEOUT_MS || 1800000),
+    // Cap on the still-running lines: at most this many (the last one is the final "still here" line),
+    // and no more once the request is this old. The request itself stays open either way.
+    maxNotices: Number(env.STILL_RUNNING_MAX_NOTICES || 4),
+    noticeWindowMs: Number(env.STILL_RUNNING_WINDOW_MS || 10800000),
+    finalNoticeText: env.STILL_RUNNING_FINAL_TEXT || 'still here. i will stop posting updates, but if the work lands the result will show up in this thread.',
     stillRunningText: env.STILL_RUNNING_TEXT || 'still working on this. the answer will land here when it is done.',
     handoffStillRunningText: env.HANDOFF_STILL_RUNNING_TEXT || 'still working on this. the result will land here when it is done.',
     handoffNotStartedText: env.HANDOFF_NOT_STARTED_TEXT || 'i could not start this one, so nothing was handed off. ping me again.',

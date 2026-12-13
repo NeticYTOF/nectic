@@ -160,3 +160,36 @@ test('a multi-part reply edits the ack with part one and posts the rest in order
     ]);
   } finally { s.close(); }
 });
+
+test('notices are capped: three still-running lines, then one closing line, then silence; the request stays open and can still be answered', async () => {
+  const s = setup();
+  try {
+    const ping = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    s.config.noticeIntervalMs = 300000;
+    for (let i = 0; i < 8; i += 1) { s.clock.t += 300001; await s.relay.expireStale(); }
+    assert.equal(s.updated.length, 4);
+    assert.match(s.updated[0].text, /still working/);
+    assert.match(s.updated[3].text, /still here/);
+    assert.equal(s.db.getPingRequest(ping.requestId).status, 'open');
+    s.clock.t += 5 * 86400000;
+    await s.relay.expireStale();
+    assert.equal(s.updated.length, 4);
+    const reply = await s.relay.postReply({ requestId: ping.requestId, text: 'late but real', secret: 's3cr3t', from: 'receiver@example.com' });
+    assert.equal(reply.kind, 'reply');
+    assert.equal(s.updated.at(-1).text, 'late but real');
+  } finally { s.close(); }
+});
+
+test('notices are capped by age too: a first notice past the window is the closing line', async () => {
+  const s = setup();
+  try {
+    await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    s.config.noticeIntervalMs = 300000;
+    s.clock.t += 4 * 3600000;
+    await s.relay.expireStale();
+    assert.match(s.updated[0].text, /still here/);
+    s.clock.t += 3600000;
+    await s.relay.expireStale();
+    assert.equal(s.updated.length, 1);
+  } finally { s.close(); }
+});

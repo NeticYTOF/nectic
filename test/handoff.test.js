@@ -135,7 +135,7 @@ test('a plain request is not expired by age: it gets its own still-running line 
   const s = setup();
   try {
     const { requestId } = await s.relay.publishEscalation({ event: { ...ask, text: 'hello there' }, context: { threadTs: '1.1' } });
-    s.clock.t += 86400000;
+    s.clock.t += 3600000;
     await s.relay.expireStale();
     assert.equal(s.db.getPingRequest(requestId).status, 'open');
     assert.deepEqual(s.log.at(-1), ['update', { channel: 'C1', ts: 'ts-1', text: 'plain still working' }]);

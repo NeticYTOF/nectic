@@ -63,6 +63,8 @@ export function openDb(file = 'data/nectic.db') {
   if (!columns.includes('ack_ts')) db.exec('ALTER TABLE ping_requests ADD COLUMN ack_ts TEXT');
   if (!columns.includes('handed_off_at')) db.exec('ALTER TABLE ping_requests ADD COLUMN handed_off_at INTEGER');
   if (!columns.includes('last_notice_at')) db.exec('ALTER TABLE ping_requests ADD COLUMN last_notice_at INTEGER');
+  if (!columns.includes('notice_count')) db.exec('ALTER TABLE ping_requests ADD COLUMN notice_count INTEGER NOT NULL DEFAULT 0');
+  if (!columns.includes('notice_final')) db.exec('ALTER TABLE ping_requests ADD COLUMN notice_final INTEGER NOT NULL DEFAULT 0');
 
   const stmts = {
     processedGet: db.prepare('SELECT 1 FROM processed WHERE channel_id = ? AND ts = ?'),
@@ -84,11 +86,11 @@ export function openDb(file = 'data/nectic.db') {
     // Open requests whose last sign of life (a still-running line, else the hand-off, else the send)
     // is older than the cutoff. Used only to refresh the bubble; nothing here closes a request.
     pingQuiet: db.prepare(`SELECT p.* FROM ping_requests p LEFT JOIN reply_stream s USING(request_id)
-      WHERE p.status = 'open' AND p.ack_ts IS NOT NULL AND p.ack_ts != ''
+      WHERE p.status = 'open' AND p.ack_ts IS NOT NULL AND p.ack_ts != '' AND p.notice_final = 0
       AND COALESCE(p.last_notice_at, p.handed_off_at, p.sent_at) < ?
       AND s.request_id IS NULL AND NOT EXISTS
         (SELECT 1 FROM legacy_reply_claims l WHERE l.request_id = p.request_id)`),
-    pingNotice: db.prepare('UPDATE ping_requests SET last_notice_at = ? WHERE request_id = ?'),
+    pingNotice: db.prepare('UPDATE ping_requests SET last_notice_at = ?, notice_count = notice_count + 1, notice_final = ? WHERE request_id = ?'),
     pingHandoff: db.prepare('UPDATE ping_requests SET handed_off_at = ? WHERE request_id = ?'),
     legacyClaim: db.prepare('INSERT OR IGNORE INTO legacy_reply_claims (request_id) VALUES (?)'),
     legacyHeld: db.prepare('SELECT 1 FROM legacy_reply_claims WHERE request_id = ?'),
@@ -169,7 +171,7 @@ export function openDb(file = 'data/nectic.db') {
     markPingPublished: (requestId, latencyMs) => stmts.pingPublished.run(latencyMs, requestId),
     markAckPosted: (requestId, ackTs) => stmts.pingAck.run(ackTs, requestId),
     markHandedOff: (requestId, at) => stmts.pingHandoff.run(at, requestId),
-    markNoticePosted: (requestId, at) => stmts.pingNotice.run(at, requestId),
+    markNoticePosted: (requestId, at, final = false) => stmts.pingNotice.run(at, final ? 1 : 0, requestId),
     markPingExpired: (requestId) => stmts.pingExpire.run(requestId),
     getQuietOpenPings: (cutoffMs) => stmts.pingQuiet.all(cutoffMs),
     markMailSeen: (messageId) => stmts.mailSeen.run(messageId, Date.now()).changes > 0
