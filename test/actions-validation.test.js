@@ -6,8 +6,8 @@ import { config, makeClient, owner } from './helpers/actions.js';
 const specs = RESOURCES.flatMap((group) => group.specs);
 
 test('action registry has the deliberate surface', () => {
-  assert.equal(actionNames({ userToken: true }).length, 62);
-  assert.equal(actionNames({ userToken: false }).length, 61);
+  assert.equal(actionNames({ userToken: true }).length, 61);
+  assert.equal(actionNames({ userToken: false }).length, 55);
 });
 
 for (const spec of specs) {

@@ -6,7 +6,7 @@ const cases = [
   { action: 'reminders_list', path: ['reminders', 'list'], args: {} },
   { action: 'reminders_delete', path: ['reminders', 'delete'], args: { reminder: 'R1' } },
   { action: 'dnd_info', path: ['dnd', 'info'], args: {} },
-  { action: 'dnd_set_snooze', path: ['dnd', 'setSnooze'], args: { duration_minutes: 30 } },
+  { action: 'dnd_set_snooze', path: ['dnd', 'setSnooze'], args: { num_minutes: 30 } },
   { action: 'team_info', path: ['team', 'info'], args: {} }
 ];
 

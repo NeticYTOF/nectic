@@ -1,0 +1,33 @@
+# Owner actions and multi-message replies
+
+There is still one local HTTP listener. Both existing routes use the existing relay authentication. No worker consumer, mail listener or Slack command parser is required by this change.
+
+## Deploy
+
+1. Set `SLACK_BOT_OAUTH_SCOPES` to the current bot token's `x-oauth-scopes` header from `auth.test`. This is a non-secret comma-separated list. Keep the list and token in sync. A missing list disables action dispatch with `scopes_unverified`, without affecting conversation replies. If a Slack user token is already configured, its separately verified grant list goes in `SLACK_USER_OAUTH_SCOPES`.
+2. Keep the production reply transport flags unchanged. Preserve the SQLite database; the new reply-stream table is added automatically. Back up the running source, config and database through the usual deployment workflow.
+3. Update the existing authenticated responder to use the contracts below. Apply and test against the deployed tree, then restart once. `node --test test/owner-surface-loopback.test.js` uses only local doubles and does not contact Slack. Check service health without sending Slack test traffic.
+
+## Owner action (`POST /action`)
+
+Supply `request_id` from the current, still-open Slack request, an action name and `args`. The bot looks up the originating Slack requester in its database. The responder must keep its request-to-action binding and dispatch only explicit instructions from that request. An `actor_user_id` supplied by a client is ignored. Call the action before finishing the conversation request. A normal Slack message never calls this endpoint by itself.
+
+| Request | `action` | Required arguments | Slack bot scope |
+| --- | --- | --- | --- |
+| Post | `chat_post_message` | `channel`, `text` | `chat:write` |
+| Post in thread | `chat_post_message` | `channel`, `text`, `thread_ts` | `chat:write` |
+| React | `reactions_add` | `channel`, `timestamp`, `name` | `reactions:write` |
+| Upload | `files_upload` | `channel`, `filename`, `content_base64` | `files:write` |
+| Set topic | `conversations_set_topic` | `channel`, `topic` | Public: `channels:manage` or `channels:write.topic`; private: `groups:write` or `groups:write.topic`; DMs: `im:write` or `im:write.topic`; group DMs: `mpim:write` or `mpim:write.topic` |
+| Pin | `pins_add` | `channel`, `timestamp` | `pins:write` |
+| Look up user by ID | `users_info` | `user` | `users:read` |
+| List channels | `conversations_list` | None; `types` defaults to `public_channel` | `channels:read`, `groups:read`, `im:read` or `mpim:read` for each requested type |
+| Join public channel | `conversations_join` | `channel` | `channels:join`; private channels require invitation |
+
+Upload accepts optional `title` and parent `thread_ts`. The existing HTTP body limit includes the base64 overhead. The endpoint accepts the file's bytes, never a host path or a remote URL. Uploading uses Slack's get-upload-URL and complete-upload flow. Slack membership, workspace policy and resource permissions still apply to all actions. The Slack API's legacy file-comment creation and editing methods are retired; a reply on the file's thread uses `chat_post_message` instead. The user-token-only methods need a separate token and its own grants, not added bot privileges. Slack describes legacy reminder methods as degraded; do not treat them as a reliable substitute for normal Slack reminders.
+
+## Conversational reply (`POST /reply`)
+
+A single `text` or existing `parts` array still works. For incremental delivery, supply `request_id`, `text`, an integer `sequence` starting at `0`, and Boolean `final` on each call. Do not send `parts` with `sequence`. Wait for a successful or duplicate response before sending the next item, and use `final: true` only for the last item. Choose as many items as the answer actually needs.
+
+Sequence 0 edits the original ack once if present; if no ack was created it posts the first message. Each following item posts separately, using only the saved channel and thread. The final item closes the request. Do not reopen it. HTTP 200 with `kind: duplicate` means the sequence already landed. HTTP 409 signals out-of-order, closed, conflicting, stale or unverified delivery. In particular, on `delivery_unverified`, inspect the original thread before taking further action: do not blindly retry or fallback to a second posting path. The ledger intentionally keeps the claim rather than risking a duplicate if Slack accepted a write whose response was lost.

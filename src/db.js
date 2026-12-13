@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS ping_requests (
   round_trip_ms INTEGER,
   publish_ms INTEGER
 );
+CREATE TABLE IF NOT EXISTS reply_stream (
+  request_id TEXT PRIMARY KEY,
+  next_sequence INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  pending_fingerprint TEXT,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS mail_seen (
   message_id TEXT PRIMARY KEY,
   received_at INTEGER NOT NULL
@@ -61,7 +68,16 @@ export function openDb(file = 'data/nectic.db') {
     pingDone: db.prepare("UPDATE ping_requests SET status = 'delivered', round_trip_ms = ? WHERE request_id = ?"),
     pingAck: db.prepare('UPDATE ping_requests SET ack_ts = ? WHERE request_id = ?'),
     pingExpire: db.prepare("UPDATE ping_requests SET status = 'expired' WHERE request_id = ?"),
-    pingStale: db.prepare("SELECT * FROM ping_requests WHERE status = 'open' AND ack_ts IS NOT NULL AND ack_ts != '' AND sent_at < ?"),
+    pingStale: db.prepare(`SELECT p.* FROM ping_requests p LEFT JOIN reply_stream s USING(request_id)
+      WHERE p.status = 'open' AND p.ack_ts IS NOT NULL AND p.ack_ts != '' AND p.sent_at < ?
+      AND s.request_id IS NULL`),
+    streamGet: db.prepare('SELECT * FROM reply_stream WHERE request_id = ?'),
+    streamStart: db.prepare(`INSERT OR IGNORE INTO reply_stream
+      (request_id, next_sequence, state, pending_fingerprint, updated_at) VALUES (?, 0, 'posting', ?, ?)`),
+    streamClaim: db.prepare(`UPDATE reply_stream SET state = 'posting', pending_fingerprint = ?, updated_at = ?
+      WHERE request_id = ? AND next_sequence = ? AND state = 'ready'`),
+    streamCommit: db.prepare(`UPDATE reply_stream SET state = ?, next_sequence = next_sequence + 1,
+      pending_fingerprint = NULL, updated_at = ? WHERE request_id = ? AND state = 'posting' AND next_sequence = ?`),
     mailSeen: db.prepare('INSERT OR IGNORE INTO mail_seen (message_id, received_at) VALUES (?, ?)')
   };
 
@@ -77,6 +93,28 @@ export function openDb(file = 'data/nectic.db') {
     getThreads: () => stmts.threadsAll.all(),
     createPingRequest: ({ requestId, channelId, threadTs, messageTs, requester, workspace, question, sentAt }) =>
       stmts.pingPut.run(requestId, channelId, threadTs, messageTs, requester, workspace, question, sentAt),
+    getReplyStream: (requestId) => stmts.streamGet.get(requestId),
+    claimReplySequence: (requestId, sequence, fingerprint, now) => {
+      const found = stmts.streamGet.get(requestId);
+      if (!found && sequence === 0) return stmts.streamStart.run(requestId, fingerprint, now).changes === 1;
+      return stmts.streamClaim.run(fingerprint, now, requestId, sequence).changes === 1;
+    },
+    commitReplySequence: (requestId, sequence, final, now) => {
+      db.exec('BEGIN');
+      try {
+        if (stmts.streamCommit.run(final ? 'done' : 'ready', now, requestId, sequence).changes !== 1) {
+          throw new Error('Reply sequence was not claimed');
+        }
+        if (final) {
+          const request = stmts.pingGet.get(requestId);
+          stmts.pingDone.run(now - request.sent_at, requestId);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
     getPingRequest: (requestId) => stmts.pingGet.get(requestId),
     markPingDelivered: (requestId, latencyMs) => stmts.pingDone.run(latencyMs, requestId),
     markPingPublished: (requestId, latencyMs) => stmts.pingPublished.run(latencyMs, requestId),

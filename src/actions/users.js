@@ -12,6 +12,6 @@ export const users = resource('users', [
   }),
   define('users_profile_set', ['users', 'profile', 'set'], {
     user: T.STRING, profile: T.OBJECT
-  }, { name: T.STRING, value: T.STRING }),
+  }, { name: T.STRING, value: T.STRING }, { userToken: true }),
   define('users_presence', ['users', 'getPresence'], {}, { user: T.STRING })
 ]);

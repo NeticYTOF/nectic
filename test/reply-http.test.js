@@ -21,12 +21,14 @@ function response() {
   };
 }
 
-const actionBody = { actor_user_id: 'U_OWNER', action: 'post_message', args: { channel: 'C1', text: 'hi' } };
+const actionIdentity = { config: { relaySharedSecret: 's3cr3t' }, db: { getPingRequest: (id) => id === 'req1' ? { status: 'open', requester: 'U_OWNER' } : null } };
+const actionBody = { request_id: 'req1', actor_user_id: 'SPOOFED_IGNORED', action: 'post_message', args: { channel: 'C1', text: 'hi' } };
 
 test('/action passes explicit owner request to the dispatcher', async () => {
   let received;
   const handler = createReplyHandler({
     relay: {},
+    ...actionIdentity,
     actionDispatcher: { dispatch: async (value) => { received = value; return { ok: true, result: { ok: true } }; } }
   });
   const res = response();
@@ -38,13 +40,12 @@ test('/action passes explicit owner request to the dispatcher', async () => {
 
 test('/action maps owner and validation errors to clear statuses without leaking the secret', async () => {
   const responses = [
-    { ok: false, error: { code: 'unauthorized', message: 'Invalid owner credential' } },
     { ok: false, error: { code: 'forbidden', message: 'Owner-only action' } },
     { ok: false, error: { code: 'invalid_arguments', message: 'Invalid argument: channel' } },
     { ok: false, error: { code: 'rate_limited', message: 'Slack rate limit reached' } },
     { ok: false, error: { code: 'slack_api_error', message: 'Slack API call failed' } }
   ];
-  const handler = createReplyHandler({ relay: {}, actionDispatcher: { dispatch: async () => responses.shift() } });
+  const handler = createReplyHandler({ relay: {}, ...actionIdentity, actionDispatcher: { dispatch: async () => responses.shift() } });
   for (const [secret, expected] of [['wrong', 401], ['s3cr3t', 403], ['s3cr3t', 400], ['s3cr3t', 429], ['s3cr3t', 502]]) {
     const res = response();
     await handler(request('/action', actionBody, secret), res);

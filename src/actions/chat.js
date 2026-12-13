@@ -14,7 +14,7 @@ export const chat = resource('chat', [
   define('chat_list_scheduled_messages', ['chat', 'scheduledMessages', 'list'], {}, {
     channel: T.STRING, cursor: T.STRING, latest: T.INT, limit: T.INT, oldest: T.INT, tz: T.STRING
   }),
-  define('chat_delete_scheduled_message', ['chat', 'scheduledMessages', 'delete'], {
-    scheduled_message_id: T.STRING
-  }, { channel: T.STRING })
+  define('chat_delete_scheduled_message', ['chat', 'deleteScheduledMessage'], {
+    scheduled_message_id: T.STRING, channel: T.STRING
+  })
 ]);

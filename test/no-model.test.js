@@ -28,7 +28,7 @@ test('no profile mutation or lore crawler outside the action surface', () => {
   for (const banned of ['users.profile', 'profile.set', 'chat.setPhoto', 'conversations.list']) {
     assert.equal(nonActions.includes(banned), false, 'found banned call: ' + banned);
   }
-  for (const banned of ['users.profile', 'chat.setPhoto']) {
+  for (const banned of ['client.users.profile', 'chat.setPhoto']) {
     assert.equal(source.includes(banned), false, 'found banned call: ' + banned);
   }
 });

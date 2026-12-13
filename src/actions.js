@@ -24,7 +24,7 @@ const SPECS = new Map(RESOURCES.flatMap((group) => group.specs.map((spec) => [sp
 
 export function actionNames({ userToken = false } = {}) {
   return [...SPECS.values()]
-    .filter((spec) => !spec.userToken || userToken)
+    .filter((spec) => !spec.unsupported && (!spec.userToken || userToken))
     .map((spec) => spec.name);
 }
 
@@ -34,7 +34,7 @@ export function validateActionRequest({ action, args }) {
   return validateSpec(spec, args);
 }
 
-export function createActionDispatcher({ config, client, userClient }) {
+export function createActionDispatcher({ config, client, userClient, fetchImpl = fetch }) {
   return {
     actions: () => actionNames({ userToken: Boolean(config.userToken) }),
 
@@ -54,7 +54,8 @@ export function createActionDispatcher({ config, client, userClient }) {
         auth: { secret, actorUserId },
         config,
         client,
-        userClient
+        userClient,
+        fetchImpl
       });
       return recordResult(spec, result);
     }

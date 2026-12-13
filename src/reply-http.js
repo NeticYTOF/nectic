@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { sameSecret } from './auth.js';
 import { log } from './log.js';
 
 const MAX_BODY_BYTES = 1_000_000;
@@ -18,13 +19,15 @@ function actionStatus(result) {
   if (result.ok) return 200;
   const code = result.error && result.error.code;
   if (code === 'unauthorized') return 401;
-  if (code === 'forbidden') return 403;
+  if (code === 'forbidden' || code === 'missing_scope') return 403;
+  if (code === 'scopes_unverified') return 503;
+  if (code === 'request_unavailable') return 409;
   if (code === 'rate_limited') return 429;
   if (code === 'slack_api_error') return 502;
   return 400;
 }
 
-export function createReplyHandler({ relay, actionDispatcher, isAckPresent }) {
+export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, config }) {
   return async (req, res) => {
     if (req.method !== 'POST' || (req.url !== '/reply' && req.url !== '/action')) {
       res.writeHead(404);
@@ -46,22 +49,32 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent }) {
           requestId: body.request_id,
           text: body.text,
           parts: Array.isArray(body.parts) ? body.parts : undefined,
+          sequence: body.sequence,
+          final: body.final,
           secret: req.headers['x-nectic-secret'],
           from: body.from,
           messageId: body.message_id,
           isAckPresent
         });
-        res.writeHead(result.kind === 'reply' ? 200 : 202);
+        const status = result.kind === 'reply' || result.kind === 'duplicate' ? 200
+          : result.kind === 'conflict' ? 409 : 202;
+        res.writeHead(status);
         res.end(JSON.stringify({ kind: result.kind, reason: result.reason || '' }));
         return;
       }
 
-      const result = await actionDispatcher.dispatch({
-        secret: req.headers['x-nectic-secret'],
-        actorUserId: body.actor_user_id,
-        action: body.action,
-        args: body.args
-      });
+      const secret = req.headers['x-nectic-secret'];
+      let result;
+      if (!sameSecret(secret, config?.relaySharedSecret)) {
+        result = { ok: false, error: { code: 'unauthorized', message: 'Invalid owner credential' } };
+      } else {
+        const source = typeof body.request_id === 'string' ? db?.getPingRequest(body.request_id) : null;
+        if (!source || source.status !== 'open') {
+          result = { ok: false, error: { code: 'request_unavailable', message: 'Action requires the open originating Slack request' } };
+        } else {
+          result = await actionDispatcher.dispatch({ secret, actorUserId: source.requester, action: body.action, args: body.args });
+        }
+      }
       res.writeHead(actionStatus(result));
       res.end(JSON.stringify(result.ok
         ? { ok: true, data: result.result }

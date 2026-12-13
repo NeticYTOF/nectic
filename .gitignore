@@ -23,3 +23,4 @@ logs/
 nectic.log
 
 test-out.log
+__pycache__/

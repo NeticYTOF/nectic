@@ -1,0 +1,21 @@
+import { isLocalSlackEvent } from './handler.js';
+const MAX=2500, ID=/^[A-Z][A-Z0-9]{8,}$/;
+export function parseOwnerPostCommand(text){
+ if(typeof text!=='string'||text.length>6000||!text.startsWith('post-json:'))return null;
+ let v;try{v=JSON.parse(text.slice(10))}catch{return null}
+ if(!v||Array.isArray(v)||typeof v!=='object')return null;
+ const keys=Object.keys(v);if(keys.length!==4||keys.some(k=>!['channel_id','recipient_ids','text','confirm_send'].includes(k))||v.confirm_send!==true)return null;
+ if(typeof v.channel_id!=='string'||!/^C[A-Z0-9]{8,}$/.test(v.channel_id))return null;
+ if(!Array.isArray(v.recipient_ids)||v.recipient_ids.length<1||v.recipient_ids.length>10||!v.recipient_ids.every(x=>typeof x==='string'&&ID.test(x))||new Set(v.recipient_ids).size!==v.recipient_ids.length)return null;
+ if(typeof v.text!=='string'||!v.text.trim()||v.text.length>MAX)return null;
+ const tags=[...v.text.matchAll(/<@([A-Z][A-Z0-9]{8,})>/g)].map(m=>m[1]);
+ if(tags.length!==v.recipient_ids.length||tags.some(x=>!v.recipient_ids.includes(x))||v.recipient_ids.some(x=>!tags.includes(x)))return null;
+ const cleaned=v.text.replace(/<@[A-Z][A-Z0-9]{8,}>/g,'');if(/[<>]/.test(cleaned)||/<!?(everyone|here|channel)>/i.test(v.text))return null;
+ return {channelId:v.channel_id,recipientIds:[...v.recipient_ids],text:v.text};
+}
+export function isOwnerPostEvent({event,body,workspace,ownerUserId}){return Boolean(event?.channel_type==='im'&&event.user===ownerUserId&&ownerUserId&&!event.bot_id&&!event.subtype&&isLocalSlackEvent({event,body,workspace}))}
+function safe(c,id){return Boolean(c&&c.id===id&&c.is_private===true&&c.is_member===true&&['is_ext_shared','is_org_shared','is_shared','is_pending_ext_shared','is_ext_shared_pending','is_member_shared','is_stranger','is_non_threadable','is_read_only','is_archived'].every(k=>c[k]===false))}
+async function members(client,id){let cursor='';const set=new Set();for(let n=0;n<20;n++){let r;try{r=await client.conversations.members({channel:id,limit:200,...(cursor?{cursor}:{})})}catch{return null}if(!r||r.ok===false||!Array.isArray(r.members))return null;for(const x of r.members)set.add(x);cursor=r.response_metadata?.next_cursor||'';if(!cursor)return set}return null}
+export async function authorizeOwnerPost({event,body,workspace,ownerUserId,botUserId,client,command}){if(!isOwnerPostEvent({event,body,workspace,ownerUserId}))return{ok:false,code:'owner_dm_required'};if(!command)return{ok:false,code:'invalid_request'};let r;try{r=await client.conversations.info({channel:command.channelId})}catch{return{ok:false,code:'destination_unverified'}}if(!r||r.ok===false||!safe(r.channel,command.channelId))return{ok:false,code:'destination_unverified'};const m=await members(client,command.channelId);if(!m||!m.has(ownerUserId)||!m.has(botUserId)||!command.recipientIds.every(x=>m.has(x)))return{ok:false,code:'recipients_unverified'};return{ok:true,channelId:command.channelId,text:command.text}}
+export async function sendOwnerPostOnce({client,authorization}){if(!authorization?.ok)return{ok:false,code:'not_authorized'};try{const r=await client.chat.postMessage({channel:authorization.channelId,text:authorization.text,mrkdwn:true,parse:'none',link_names:false,unfurl_links:false,unfurl_media:false});if(!r||r.ok!==true||typeof r.ts!=='string')return{ok:false,code:'send_uncertain'};return{ok:true,channelId:authorization.channelId,ts:r.ts}}catch{return{ok:false,code:'send_uncertain'}}}
+export async function handleOwnerPostOnce({event,body,workspace,ownerUserId,botUserId,client,store}){if(!isOwnerPostEvent({event,body,workspace,ownerUserId}))return{ok:false,code:'owner_dm_required'};const command=parseOwnerPostCommand(event.text);if(!command)return{ok:false,code:'invalid_request'};const auth=await authorizeOwnerPost({event,body,workspace,ownerUserId,botUserId,client,command});if(!auth.ok)return auth;const id=event.event_id||(event.channel&&event.ts?event.channel+':'+event.ts:'');if(!id||!store?.claim||!store.claim(id,command.channelId))return{ok:false,code:'duplicate_or_missing_event'};const result=await sendOwnerPostOnce({client,authorization:auth});store.finish(id,{status:result.ok?'sent':'uncertain',ts:result.ts});return result}

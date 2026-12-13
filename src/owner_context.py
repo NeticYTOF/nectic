@@ -1,0 +1,2 @@
+def verified_owner(requester, workspace, owner_id, expected_workspace, local_marker, ack_present):
+    return bool(local_marker is True and ack_present is True and isinstance(requester, str) and requester and isinstance(workspace, str) and workspace and isinstance(owner_id, str) and owner_id and isinstance(expected_workspace, str) and expected_workspace and requester == owner_id and workspace == expected_workspace)

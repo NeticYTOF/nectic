@@ -13,6 +13,12 @@ function isPlaceholder(value) {
   return typeof value !== 'string' || value.length === 0 || value.startsWith('<');
 }
 
+function verifiedScopes(value) {
+  return typeof value === 'string' && value.trim()
+    ? Object.freeze(value.split(',').map((part) => part.trim()).filter(Boolean))
+    : null;
+}
+
 export function loadConfig(env = process.env, { requireSlack = true } = {}) {
   const required = requireSlack ? [...REQUIRED_CORE, ...REQUIRED_SLACK] : REQUIRED_CORE;
   const missing = required.filter((key) => isPlaceholder(env[key]));
@@ -25,6 +31,8 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     slackBotToken: env.SLACK_BOT_TOKEN,
     slackAppToken: env.SLACK_APP_TOKEN,
     userToken: env.SLACK_USER_TOKEN || '',
+    botOauthScopes: verifiedScopes(env.SLACK_BOT_OAUTH_SCOPES),
+    userOauthScopes: verifiedScopes(env.SLACK_USER_OAUTH_SCOPES),
     botUserId: env.SLACK_BOT_USER_ID,
     ownerUserId: env.OWNER_SLACK_USER_ID,
     workspace: env.SLACK_WORKSPACE || '',

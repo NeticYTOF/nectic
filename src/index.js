@@ -33,6 +33,9 @@ const relay = createRelay({
   db,
   config,
   client: app.client,
+  sequenceClient: new WebClient(config.slackBotToken, {
+    retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 15000
+  }),
   rateLimiter
 });
 if (shouldStartWorkerReplyLoop(config)) {
@@ -91,6 +94,8 @@ ackTimer.unref();
 const replyServer = createReplyServer({
   relay,
   actionDispatcher,
+  db,
+  config,
   isAckPresent,
   port: Number(process.env.REPLY_HTTP_PORT || 8787)
 });
