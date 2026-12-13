@@ -36,6 +36,13 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     botUserId: env.SLACK_BOT_USER_ID,
     ownerUserId: env.OWNER_SLACK_USER_ID,
     workspace: env.SLACK_WORKSPACE || '',
+    welcome: Object.freeze({
+      enabled: env.SLACK_WELCOME_ENABLED === 'true',
+      teamId: env.SLACK_WELCOME_TEAM_ID || '',
+      channelId: env.SLACK_WELCOME_CHANNEL_ID || '',
+      fileId: env.SLACK_WELCOME_FILE_ID || '',
+      text: env.SLACK_WELCOME_TEXT || ''
+    }),
     ntfyTopic: env.NTFY_TOPIC,
     ntfyUrl: env.NTFY_URL || 'https://ntfy.sh',
     relaySharedSecret: env.RELAY_SHARED_SECRET,

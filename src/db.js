@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS reply_relocation (
   dm_channel TEXT,
   root_ts TEXT
 );
+CREATE TABLE IF NOT EXISTS channel_welcome (
+  team_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL, state TEXT NOT NULL, message_ts TEXT,
+  PRIMARY KEY (team_id, channel_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS mail_seen (
   message_id TEXT PRIMARY KEY,
   received_at INTEGER NOT NULL
@@ -89,11 +94,22 @@ export function openDb(file = 'data/nectic.db') {
       WHERE request_id = ? AND state = 'posting' AND next_sequence = ? AND pending_fingerprint = ?`),
     streamCommit: db.prepare(`UPDATE reply_stream SET state = ?, next_sequence = next_sequence + 1,
       pending_fingerprint = NULL, updated_at = ? WHERE request_id = ? AND state = 'posting' AND next_sequence = ?`),
+    welcomeGet: db.prepare('SELECT state FROM channel_welcome WHERE team_id = ? AND channel_id = ? AND user_id = ?'),
+    welcomeClaim: db.prepare(`INSERT OR IGNORE INTO channel_welcome (team_id, channel_id, user_id, claimed_at, state)
+      VALUES (?, ?, ?, ?, 'posting')`),
+    welcomeConfirm: db.prepare(`UPDATE channel_welcome SET message_ts = ?, state = 'accepted'
+      WHERE team_id = ? AND channel_id = ? AND user_id = ? AND state = 'posting'`),
+    welcomeRelease: db.prepare(`DELETE FROM channel_welcome WHERE team_id = ? AND channel_id = ?
+      AND user_id = ? AND state = 'posting'`),
     mailSeen: db.prepare('INSERT OR IGNORE INTO mail_seen (message_id, received_at) VALUES (?, ?)')
   };
 
   return {
     close: () => db.close(),
+    getChannelWelcome: (...key) => stmts.welcomeGet.get(...key),
+    claimChannelWelcome: (...args) => stmts.welcomeClaim.run(...args).changes === 1,
+    confirmChannelWelcome: (team, channel, user, ts) => stmts.welcomeConfirm.run(ts, team, channel, user),
+    releaseChannelWelcome: (...key) => stmts.welcomeRelease.run(...key),
     isProcessed: (channelId, ts) => Boolean(stmts.processedGet.get(channelId, ts)),
     markProcessed: (channelId, ts) => stmts.processedPut.run(channelId, ts),
     isThreadTracked: (channelId, threadTs) => Boolean(stmts.threadGet.get(channelId, threadTs)),

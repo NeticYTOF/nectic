@@ -11,6 +11,7 @@ import { shouldStartWorkerReplyLoop } from './worker-gate.js';
 import { handleEvent } from './handler.js';
 import { createReplyServer } from './reply-http.js';
 import { createActionDispatcher } from './actions.js';
+import { createChannelWelcome, welcomeStatus } from './channel-welcome.js';
 import { log } from './log.js';
 
 const config = loadConfig();
@@ -61,6 +62,23 @@ app.event('message', async ({ event }) => {
   if (event.channel_type !== 'im') return;
   await onEvent({ event });
 });
+
+const welcomePlan = welcomeStatus(config);
+if (welcomePlan.kind === 'ready') {
+  const welcome = createChannelWelcome({ db, config, client: new WebClient(config.slackBotToken, {
+    retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 12000
+  }) });
+  app.event('member_joined_channel', async (eventData) => {
+    try {
+      const result = await welcome(eventData);
+      if (result.kind === 'accepted' || result.kind === 'unavailable') log('channel_welcome', result);
+    } catch {
+      log('channel_welcome_error', {});
+    }
+  });
+} else if (welcomePlan.kind === 'unavailable') {
+  log('channel_welcome', welcomePlan);
+}
 
 async function pollTrackedThreads() {
   for (const row of db.getThreads()) {
