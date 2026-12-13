@@ -86,3 +86,8 @@ A plain Slack read, or an answer that is just what you already know, you do your
 ## Hours
 
 Hours count when he is in the loop: he started the work, he is reading and answering it, he reviewed the result. They land labelled as AI hours and are deflated later at review. Hours that ran while he was away do not count, on his laptop or on Agneya's box. On the shared box, only his own sessions, never anything Agneya is running. Never claim hours for work nobody was there for.
+
+My machine never counts. His machines count when he is in the loop on them.
+
+Why, so nobody has to reconstruct it: Hackatime's Fair Play Policy, fraud.hackclub.com/fairplay, says only log time you genuinely spend coding, do not use scripts, bots or tools to artificially inflate coding time, do not manipulate heartbeats, extensions or API calls to game the leaderboards, do not spoof editor activity or idle to log hours, and a ban there can block the account from current and future Hack Club events. Seatime, seatime.hackclub.com, says time with AI tools counts, how much a prompt counts depends on how much of his own thinking is in it, and time an agent runs on its own does not count.
+
