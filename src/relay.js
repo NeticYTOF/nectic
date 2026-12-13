@@ -21,7 +21,7 @@ export function createRelay({
   const inFlight = new Set();
   const conflict = (reason) => ({ kind: 'conflict', reason });
 
-  async function postSequence({ request, text, sequence, final, partsIn, isAckPresent }) {
+  async function postSequence({ request, text, sequence, final, partsIn, isAckPresent, relocate }) {
     if (!Number.isSafeInteger(sequence) || sequence < 0 || typeof final !== 'boolean' ||
         typeof text !== 'string' || text.length === 0 || partsIn !== undefined) {
       return conflict('invalid_sequence');
@@ -29,28 +29,93 @@ export function createRelay({
     const id = request.request_id;
     const state = db.getReplyStream(id);
     const next = state?.next_sequence ?? 0;
-    const fingerprint = createHash('sha256').update(JSON.stringify([text, final])).digest('hex');
+    let destination = db.getReplyRelocation?.(id);
+    if (relocate !== undefined && relocate !== 'owner_dm') return conflict('invalid_relocation');
+    if ((relocate !== undefined || destination) && !isOwner(request.requester, config.ownerUserId)) {
+      return { kind: 'forbidden', reason: 'relocation_owner_only' };
+    }
+    if (relocate !== undefined && !destination && sequence !== 0) return conflict('relocation_requires_first_piece');
+    if (relocate !== undefined && !destination && state) return conflict('relocation_requires_first_piece');
+    if (destination && !relocate && sequence === 0) return conflict('relocation_required');
+    const useDm = Boolean(relocate || destination);
+    const fingerprint = createHash('sha256').update(JSON.stringify([text, final, useDm])).digest('hex');
     if (sequence < next) return { kind: 'duplicate', reason: 'already_posted' };
     if (request.status !== 'open' || state?.state === 'done') return conflict('request_closed');
     if (sequence !== next) return conflict('out_of_order');
     if (state?.state === 'posting') return conflict(
       state.pending_fingerprint === fingerprint ? 'delivery_unverified' : 'sequence_reserved'
     );
-    if (isAckPresent && !(await isAckPresent({
+    if (useDm) {
+      if (!destination) {
+        db.startReplyRelocation(id);
+        destination = db.getReplyRelocation(id);
+      }
+      const granted = config.botOauthScopes;
+      if (!Array.isArray(granted)) return { kind: 'unavailable', reason: 'relocation_scopes_unverified' };
+      if (!granted.includes('im:write')) return { kind: 'unavailable', reason: 'relocation_missing_im_write' };
+      if (!granted.includes('chat:write')) return { kind: 'unavailable', reason: 'relocation_missing_chat_write' };
+      if (!destination.dm_channel) {
+        let opened;
+        try {
+          opened = await sequenceClient.conversations.open({ users: config.ownerUserId });
+        } catch (error) {
+          return { kind: 'unavailable', reason: error?.data?.error === 'missing_scope'
+            ? 'relocation_missing_im_write' : 'relocation_dm_open_failed' };
+        }
+        if (opened?.ok === false && opened.error === 'missing_scope') {
+          return { kind: 'unavailable', reason: 'relocation_missing_im_write' };
+        }
+        const channel = opened?.channel?.id;
+        if (!opened?.ok || typeof channel !== 'string' || !/^D[A-Z0-9]+$/.test(channel)) {
+          return { kind: 'unavailable', reason: 'relocation_dm_open_failed' };
+        }
+        db.setReplyRelocationChannel(id, channel);
+        destination = db.getReplyRelocation(id);
+      }
+      if (sequence > 0 && !destination.root_ts) return conflict('relocation_root_unverified');
+    } else if (isAckPresent && !(await isAckPresent({
       channelId: request.channel_id, threadTs: request.thread_ts, messageTs: request.ack_ts || request.message_ts
     }))) return conflict('stale');
     if (!db.claimReplySequence(id, sequence, fingerprint, now())) return conflict('sequence_reserved');
 
+    let relocationRoot;
     try {
-      const response = sequence === 0 && request.ack_ts
-        ? await sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text })
-        : await sequenceClient.chat.postMessage({ channel: request.channel_id, thread_ts: request.thread_ts, text });
+      let response;
+      if (useDm) {
+        response = await sequenceClient.chat.postMessage({ channel: destination.dm_channel, text,
+          ...(destination.root_ts ? { thread_ts: destination.root_ts } : {}) });
+        if (response?.ok === false && response.error === 'missing_scope') {
+          db.releaseReplySequence(id, sequence, fingerprint, now());
+          return { kind: 'unavailable', reason: 'relocation_missing_chat_write' };
+        }
+        if (sequence === 0) {
+          if (response?.ok !== true || typeof response.ts !== 'string' || !/^\d+\.\d+$/.test(response.ts)) {
+            throw new Error('Slack did not confirm the relocated root');
+          }
+          relocationRoot = response.ts;
+        }
+      } else {
+        response = sequence === 0 && request.ack_ts
+          ? await sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text })
+          : await sequenceClient.chat.postMessage({ channel: request.channel_id, thread_ts: request.thread_ts, text });
+      }
       if (response?.ok === false) throw new Error('Slack response not accepted');
-      db.commitReplySequence(id, sequence, final, now());
-    } catch {
+      db.commitReplySequence(id, sequence, final, now(), relocationRoot);
+    } catch (error) {
+      if (useDm && error?.data?.error === 'missing_scope') {
+        db.releaseReplySequence(id, sequence, fingerprint, now());
+        return { kind: 'unavailable', reason: 'relocation_missing_chat_write' };
+      }
       // A crash or lost response after the Slack write is ambiguous. Keep the claim so a replay cannot post again.
       log('reply_sequence_unverified', { request_id: id, sequence });
       return conflict('delivery_unverified');
+    }
+    if (relocationRoot && request.ack_ts) {
+      try {
+        await sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text: 'continued in dm.' });
+      } catch {
+        log('relocation_ack_update_failed', { request_id: id });
+      }
     }
     log('reply_sequence_posted', { request_id: id, sequence, final });
     return { kind: 'reply', requestId: id, sequence, final };
@@ -129,7 +194,7 @@ export function createRelay({
       }
     },
 
-    async postReply({ requestId, text, parts: partsIn, sequence, final, secret, from, messageId, isAckPresent }) {
+    async postReply({ requestId, text, parts: partsIn, sequence, final, relocate, secret, from, messageId, isAckPresent }) {
       if (!sameSecret(secret, config.relaySharedSecret)) {
         log('reply_dropped', { request_id: requestId || '', reason: 'auth' });
         return { kind: 'dropped', reason: 'auth' };
@@ -143,14 +208,14 @@ export function createRelay({
       inFlight.add(requestId);
       try {
         const request = typeof requestId === 'string' ? db.getPingRequest(requestId) : null;
-        if (request && (sequence !== undefined || final !== undefined)) {
-          return await postSequence({ request, text, sequence, final, partsIn, isAckPresent });
+        if (request && (sequence !== undefined || final !== undefined || relocate !== undefined)) {
+          return await postSequence({ request, text, sequence, final, partsIn, isAckPresent, relocate });
         }
         if (!request || request.status !== 'open') {
           log('reply_dropped', { request_id: requestId || '', reason: 'request' });
           return { kind: 'dropped', reason: 'request' };
         }
-        if (db.getReplyStream?.(requestId)) return conflict('sequence_required');
+        if (db.getReplyStream?.(requestId) || db.getReplyRelocation?.(requestId)) return conflict('sequence_required');
 
         if (messageId && !db.markMailSeen(messageId)) {
           log('reply_dropped', { request_id: requestId, reason: 'duplicate' });

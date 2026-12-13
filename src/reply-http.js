@@ -51,13 +51,16 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, 
           parts: Array.isArray(body.parts) ? body.parts : undefined,
           sequence: body.sequence,
           final: body.final,
+          relocate: body.relocate,
           secret: req.headers['x-nectic-secret'],
           from: body.from,
           messageId: body.message_id,
           isAckPresent
         });
         const status = result.kind === 'reply' || result.kind === 'duplicate' ? 200
-          : result.kind === 'conflict' ? 409 : 202;
+          : result.kind === 'conflict' ? 409
+            : result.kind === 'forbidden' ? 403
+              : result.kind === 'unavailable' ? 503 : 202;
         res.writeHead(status);
         res.end(JSON.stringify({ kind: result.kind, reason: result.reason || '' }));
         return;

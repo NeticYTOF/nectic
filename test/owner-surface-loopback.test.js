@@ -11,14 +11,16 @@ import { createReplyServer } from '../src/reply-http.js';
 
 const scopes = 'chat:write,reactions:write,files:write,pins:write,canvases:write,usergroups:write,reminders:write,channels:read,channels:history,groups:read,groups:history,im:read,im:history,mpim:read,mpim:history,reactions:read,files:read,pins:read,canvases:read,users:read,users.profile:read,bookmarks:read,bookmarks:write,usergroups:read,emoji:read,reminders:read,dnd:read,team:read,channels:manage,channels:join,im:write'.split(',');
 
-async function setup(t, { botOauthScopes = scopes, failUpdate = false } = {}) {
+async function setup(t, { botOauthScopes = scopes, failUpdate = false, failDmPost = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'nectic-loopback-'));
   const db = openDb(join(dir, 'test.sqlite'));
   const config = { relaySharedSecret: 'unit-test-only', ownerUserId: 'U_OWNER', workspace: 'W_TEST', botOauthScopes };
   const calls = [];
   const record = (method, extra = {}) => async (args) => {
     calls.push([method, args]);
-    if (failUpdate && method === 'update') throw new Error('connection lost');
+    if ((failUpdate && method === 'update') || (failDmPost && method === 'post' && args.channel === 'DOWNER')) {
+      throw new Error('connection lost');
+    }
     return { ok: true, ...extra };
   };
   const client = {
@@ -30,6 +32,7 @@ async function setup(t, { botOauthScopes = scopes, failUpdate = false } = {}) {
     },
     conversations: {
       setTopic: record('topic'), join: record('join'), list: record('list'),
+      open: record('openDm', { channel: { id: 'DOWNER' } }),
       info: async ({ channel }) => {
         calls.push(['info', { channel }]);
         return { ok: true, channel: { is_channel: true, is_private: channel === 'C_PRIVATE' } };
@@ -141,4 +144,61 @@ test('loopback: an uncertain Slack receipt leaves a persistent claim and cannot 
   assert.deepEqual(repeat, first);
   assert.equal(s.db.getReplyStream(request_id).state, 'posting');
   assert.equal(s.calls.filter(([method]) => method === 'update').length, 1);
+});
+
+test('loopback: explicit owner relocation posts substantive content only in the owner DM', async (t) => {
+  const s = await setup(t);
+  const request_id = await s.ping('U_OWNER');
+  const send = (body) => s.request('/reply', { request_id, ...body });
+  const start = { sequence: 0, final: false, text: 'private context', relocate: 'owner_dm',
+    channel: 'DOTHER', thread_ts: '99.1', actor_user_id: 'U_OTHER' };
+  assert.equal((await send(start)).body.kind, 'reply');
+  assert.equal((await send(start)).body.kind, 'duplicate');
+  assert.equal((await send({ sequence: 1, final: false, text: 'progress' })).body.kind, 'reply');
+  assert.equal((await send({ sequence: 2, final: true, text: 'final' })).body.kind, 'reply');
+  assert.deepEqual(s.calls.slice(1), [
+    ['openDm', { users: 'U_OWNER' }],
+    ['post', { channel: 'DOWNER', text: 'private context' }],
+    ['update', { channel: 'C_ORIGIN', ts: '2.2', text: 'continued in dm.' }],
+    ['post', { channel: 'DOWNER', thread_ts: '2.2', text: 'progress' }],
+    ['post', { channel: 'DOWNER', thread_ts: '2.2', text: 'final' }]
+  ]);
+  assert.equal(s.db.getPingRequest(request_id).status, 'delivered');
+  assert.equal(s.db.getReplyRelocation(request_id).root_ts, '2.2');
+});
+
+test('loopback: a non-owner or missing auth cannot relocate or choose a destination', async (t) => {
+  const s = await setup(t);
+  const outsider = await s.ping('U_OTHER');
+  const owner = await s.ping('U_OWNER');
+  s.calls.length = 0;
+  const body = { sequence: 0, final: true, text: 'private', relocate: 'owner_dm', actor_user_id: 'U_OWNER' };
+  assert.equal((await s.request('/reply', { ...body, request_id: outsider })).status, 403);
+  assert.equal((await s.request('/reply', { ...body, request_id: owner }, 'wrong')).body.reason, 'auth');
+  assert.equal((await s.request('/reply', { ...body, request_id: owner, relocate: 'DOTHER' })).body.reason, 'invalid_relocation');
+  assert.deepEqual(s.calls, []);
+});
+
+test('loopback: absent grants identify their scope and lock out public reply fallback', async (t) => {
+  for (const [scope, reason] of [['im:write', 'relocation_missing_im_write'], ['chat:write', 'relocation_missing_chat_write']]) {
+    const s = await setup(t, { botOauthScopes: scopes.filter((grant) => grant !== scope) });
+    const request_id = await s.ping('U_OWNER');
+    s.calls.length = 0;
+    const result = await s.request('/reply', { request_id, sequence: 0, final: true, text: 'private', relocate: 'owner_dm' });
+    assert.equal(result.status, 503);
+    assert.equal(result.body.reason, reason);
+    assert.equal((await s.request('/reply', { request_id, text: 'bad fallback' })).status, 409);
+    assert.equal((await s.request('/reply', { request_id, sequence: 0, final: true, text: 'bad fallback' })).status, 409);
+    assert.deepEqual(s.calls, []);
+  }
+});
+
+test('loopback: an uncertain DM delivery cannot duplicate or fall back to origin', async (t) => {
+  const s = await setup(t, { failDmPost: true });
+  const request_id = await s.ping('U_OWNER');
+  s.calls.length = 0;
+  const payload = { request_id, sequence: 0, final: true, text: 'private', relocate: 'owner_dm' };
+  assert.equal((await s.request('/reply', payload)).body.reason, 'delivery_unverified');
+  assert.equal((await s.request('/reply', payload)).body.reason, 'delivery_unverified');
+  assert.deepEqual(s.calls.map(([method]) => method), ['openDm', 'post']);
 });

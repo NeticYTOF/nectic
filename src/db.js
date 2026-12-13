@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS reply_stream (
   pending_fingerprint TEXT,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reply_relocation (
+  request_id TEXT PRIMARY KEY,
+  dm_channel TEXT,
+  root_ts TEXT
+);
 CREATE TABLE IF NOT EXISTS mail_seen (
   message_id TEXT PRIMARY KEY,
   received_at INTEGER NOT NULL
@@ -71,11 +76,17 @@ export function openDb(file = 'data/nectic.db') {
     pingStale: db.prepare(`SELECT p.* FROM ping_requests p LEFT JOIN reply_stream s USING(request_id)
       WHERE p.status = 'open' AND p.ack_ts IS NOT NULL AND p.ack_ts != '' AND p.sent_at < ?
       AND s.request_id IS NULL`),
+    relocationGet: db.prepare('SELECT * FROM reply_relocation WHERE request_id = ?'),
+    relocationStart: db.prepare('INSERT OR IGNORE INTO reply_relocation (request_id) VALUES (?)'),
+    relocationChannel: db.prepare('UPDATE reply_relocation SET dm_channel = ? WHERE request_id = ? AND dm_channel IS NULL'),
+    relocationRoot: db.prepare('UPDATE reply_relocation SET root_ts = ? WHERE request_id = ? AND root_ts IS NULL'),
     streamGet: db.prepare('SELECT * FROM reply_stream WHERE request_id = ?'),
     streamStart: db.prepare(`INSERT OR IGNORE INTO reply_stream
       (request_id, next_sequence, state, pending_fingerprint, updated_at) VALUES (?, 0, 'posting', ?, ?)`),
     streamClaim: db.prepare(`UPDATE reply_stream SET state = 'posting', pending_fingerprint = ?, updated_at = ?
       WHERE request_id = ? AND next_sequence = ? AND state = 'ready'`),
+    streamRelease: db.prepare(`UPDATE reply_stream SET state = 'ready', pending_fingerprint = NULL, updated_at = ?
+      WHERE request_id = ? AND state = 'posting' AND next_sequence = ? AND pending_fingerprint = ?`),
     streamCommit: db.prepare(`UPDATE reply_stream SET state = ?, next_sequence = next_sequence + 1,
       pending_fingerprint = NULL, updated_at = ? WHERE request_id = ? AND state = 'posting' AND next_sequence = ?`),
     mailSeen: db.prepare('INSERT OR IGNORE INTO mail_seen (message_id, received_at) VALUES (?, ?)')
@@ -93,17 +104,24 @@ export function openDb(file = 'data/nectic.db') {
     getThreads: () => stmts.threadsAll.all(),
     createPingRequest: ({ requestId, channelId, threadTs, messageTs, requester, workspace, question, sentAt }) =>
       stmts.pingPut.run(requestId, channelId, threadTs, messageTs, requester, workspace, question, sentAt),
+    getReplyRelocation: (id) => stmts.relocationGet.get(id),
+    startReplyRelocation: (id) => stmts.relocationStart.run(id),
+    setReplyRelocationChannel: (id, channel) => stmts.relocationChannel.run(channel, id),
     getReplyStream: (requestId) => stmts.streamGet.get(requestId),
     claimReplySequence: (requestId, sequence, fingerprint, now) => {
       const found = stmts.streamGet.get(requestId);
       if (!found && sequence === 0) return stmts.streamStart.run(requestId, fingerprint, now).changes === 1;
       return stmts.streamClaim.run(fingerprint, now, requestId, sequence).changes === 1;
     },
-    commitReplySequence: (requestId, sequence, final, now) => {
+    releaseReplySequence: (id, seq, fingerprint, now) => stmts.streamRelease.run(now, id, seq, fingerprint),
+    commitReplySequence: (requestId, sequence, final, now, relocationRoot) => {
       db.exec('BEGIN');
       try {
         if (stmts.streamCommit.run(final ? 'done' : 'ready', now, requestId, sequence).changes !== 1) {
           throw new Error('Reply sequence was not claimed');
+        }
+        if (relocationRoot && stmts.relocationRoot.run(relocationRoot, requestId).changes !== 1) {
+          throw new Error('Relocated root was not recorded');
         }
         if (final) {
           const request = stmts.pingGet.get(requestId);
