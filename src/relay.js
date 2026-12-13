@@ -209,20 +209,39 @@ export function createRelay({
       // A hand-off posts its "started" line in this same slot, and it is not optional: if the
       // line cannot be confirmed in the thread, the work is not handed off, so an ack can never
       // sit silently while the main agent works.
+      // A hand-off that arrives with a real first answer opens with that answer instead: answer
+      // first, then hand off. The answer is a finished message, so it is not recorded as the ack
+      // slot (nothing may later edit it into a still-running line); the result posts as its own message.
+      const firstAnswer = handoff && typeof context.firstAnswer === 'string' ? context.firstAnswer.trim() : '';
       let ackTs = '';
-      try {
-        const ack = await sequenceClient.chat.postMessage({
-          channel: event.channel,
-          thread_ts: threadTs,
-          text: handoff
-            ? config.handoffStartedText || 'starting on this now. i will post the result here when it is done.'
-            : config.ackText || 'on it - thinking it through...'
-        });
-        ackTs = (ack && ack.ts) || '';
-        if (ackTs) db.markAckPosted(requestId, ackTs);
-        log('ack_posted', { request_id: requestId, ms: now() - sentAt, ack_ts: ackTs, handoff });
-      } catch {
-        log('ack_failed', { request_id: requestId });
+      let answeredFirst = false;
+      if (firstAnswer) {
+        try {
+          const opened = await sequenceClient.chat.postMessage({ channel: event.channel, thread_ts: threadTs, text: firstAnswer });
+          if (opened && opened.ts) {
+            ackTs = opened.ts;
+            answeredFirst = true;
+            log('handoff_first_answer_posted', { request_id: requestId, ms: now() - sentAt });
+          }
+        } catch {
+          log('handoff_first_answer_failed', { request_id: requestId });
+        }
+      }
+      if (!answeredFirst) {
+        try {
+          const ack = await sequenceClient.chat.postMessage({
+            channel: event.channel,
+            thread_ts: threadTs,
+            text: handoff
+              ? config.handoffStartedText || 'starting on this now. i will post the result here when it is done.'
+              : config.ackText || 'on it - thinking it through...'
+          });
+          ackTs = (ack && ack.ts) || '';
+          if (ackTs) db.markAckPosted(requestId, ackTs);
+          log('ack_posted', { request_id: requestId, ms: now() - sentAt, ack_ts: ackTs, handoff });
+        } catch {
+          log('ack_failed', { request_id: requestId });
+        }
       }
       if (handoff) {
         if (!ackTs) {
@@ -238,18 +257,20 @@ export function createRelay({
         db.markHandedOff(requestId, now());
         payload.handoff = true;
       }
-      if (config.pingTransport === 'worker') payload.ack_ts = ackTs;
+      if (config.pingTransport === 'worker') payload.ack_ts = answeredFirst ? '' : ackTs;
 
       let latencyMs;
       try {
         ({ latencyMs } = await publish({ payload, config, now }));
       } catch (error) {
         if (!handoff) throw error;
-        // The started line is already in the thread. If the work never left, say so instead of leaving it up.
+        // The opening line is already in the thread. If the work never left, say so instead of leaving it up.
+        // A real first answer stays as it is; the correction goes out as a new message.
         db.markPingExpired(requestId);
+        const expiredText = config.handoffExpiredText || 'this one could not be started, so nothing more to post.';
         try {
-          await sequenceClient.chat.update({ channel: event.channel, ts: ackTs,
-            text: config.handoffExpiredText || 'this one could not be started, so nothing more to post.' });
+          if (answeredFirst) await sequenceClient.chat.postMessage({ channel: event.channel, thread_ts: threadTs, text: expiredText });
+          else await sequenceClient.chat.update({ channel: event.channel, ts: ackTs, text: expiredText });
         } catch { log('handoff_unwind_failed', { request_id: requestId }); }
         log('handoff_publish_failed', { request_id: requestId });
         return { kind: 'unavailable', reason: 'handoff_publish_failed' };
@@ -257,7 +278,7 @@ export function createRelay({
       db.markPingPublished(requestId, latencyMs);
       log('ping_published', { request_id: requestId, ms: latencyMs });
 
-      return { kind: 'escalation', requestId, publishMs: latencyMs, ackTs, ...(handoff ? { handoff: true } : {}) };
+      return { kind: 'escalation', requestId, publishMs: latencyMs, ackTs, ...(handoff ? { handoff: true } : {}), ...(answeredFirst ? { answeredFirst: true } : {}) };
     },
 
     // Despite the name, this closes nothing. A request stays open until a real answer arrives. A

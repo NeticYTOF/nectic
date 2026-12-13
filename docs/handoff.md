@@ -6,6 +6,12 @@ Off unless `HANDOFF_PREFIX` is set (for example `handoff:`). Only the owner can 
 2. `publishEscalation` runs as usual, with `context.handoff = true`. The ack slot carries the
    started line (`HANDOFF_STARTED_TEXT`) instead of the ack text. If that line cannot be posted,
    nothing is published and the request is closed (`handoff_started_line_failed`).
+   **Answer first.** If the caller supplies `context.firstAnswer` (the responder computes it; the
+   relay does not call a model; `handleEvent({ event, deps, firstAnswer })` forwards it for hand-offs only),
+   that text is posted as the opening message instead of the started line, and the hand-off is
+   registered after it. It is not stored as the ack slot, so the still-running refresh never edits
+   it, and a publish failure posts `HANDOFF_EXPIRED_TEXT` as a new message rather than overwriting it.
+   If the first answer cannot be posted, the started line is tried; if that fails too, the fallback below applies.
 3. The payload (ntfy or worker) carries `handoff: true` beside channel, thread_ts, requester and text.
    The request stays open, with `handed_off_at` set.
 4. The main agent returns the result through the existing `/reply` path. For a handed-off

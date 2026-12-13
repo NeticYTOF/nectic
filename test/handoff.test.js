@@ -233,3 +233,66 @@ test('the handler marks the context as a hand-off only for the owner, and leaves
     assert.equal('handoff' in seen[1].context, false);
   } finally { s.close(); }
 });
+
+test('a hand-off with a first answer opens with that answer, and only then registers the hand-off', async () => {
+  const s = setup();
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: { ...ctx, firstAnswer: 'the channel has 3 open threads; two are about billing' } });
+    assert.equal(result.kind, 'escalation');
+    assert.equal(result.answeredFirst, true);
+    // Order: substantive post, then publish. No started line anywhere.
+    assert.deepEqual(s.log.map(([kind]) => kind), ['post', 'publish']);
+    assert.equal(s.log[0][1].text, 'the channel has 3 open threads; two are about billing');
+    assert.notEqual(s.log[0][1].text, 'starting now');
+    assert.equal(s.log[0][1].thread_ts, '1.1');
+    // The hand-off is registered after the answer: the row was open and un-handed-off when the post went out.
+    const row = s.db.getPingRequest(result.requestId);
+    assert.ok(row.handed_off_at);
+    assert.equal(row.status, 'open');
+    assert.equal(s.log[1][1].handoff, true);
+    // The answer is never edited into a still-running line, and the result lands as its own message.
+    s.clock.t += 600001;
+    await s.relay.expireStale();
+    assert.equal(s.log.filter(([kind]) => kind === 'update').length, 0);
+    await reply(s, result.requestId, { text: 'the full result' });
+    assert.deepEqual(s.log.at(-1), ['post', { channel: 'C1', thread_ts: '1.1', text: 'the full result' }]);
+    assert.equal(s.db.getPingRequest(result.requestId).status, 'delivered');
+  } finally { s.close(); }
+});
+
+test('the hand-off is registered only after the first answer has been posted', async () => {
+  const s = setup();
+  try {
+    const seen = [];
+    const realMark = s.db.markHandedOff;
+    s.db.markHandedOff = (id, at) => { seen.push(s.log.map(([k]) => k)); return realMark(id, at); };
+    await s.relay.publishEscalation({ event: ask, context: { ...ctx, firstAnswer: 'quick answer' } });
+    assert.deepEqual(seen, [['post']]);
+  } finally { s.close(); }
+});
+
+test('a failed first answer falls back to the started line; both failing gives the not-started line', async () => {
+  const s = setup({ failFirstPost: true });
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: { ...ctx, firstAnswer: 'quick answer' } });
+    assert.equal(result.kind, 'escalation');
+    assert.equal(result.answeredFirst, undefined);
+    assert.equal(s.log[1][1].text, 'starting now');
+  } finally { s.close(); }
+  const t = setup({ postFails: true });
+  try {
+    const result = await t.relay.publishEscalation({ event: ask, context: { ...ctx, firstAnswer: 'quick answer' } });
+    assert.equal(result.reason, 'handoff_started_line_failed');
+    assert.equal(t.log.some(([k]) => k === 'publish'), false);
+  } finally { t.close(); }
+});
+
+test('a publish failure after a first answer leaves the answer alone and posts the correction as a new message', async () => {
+  const s = setup({ publishFails: true });
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: { ...ctx, firstAnswer: 'quick answer' } });
+    assert.equal(result.reason, 'handoff_publish_failed');
+    assert.equal(s.log.filter(([k]) => k === 'update').length, 0);
+    assert.equal(s.log.at(-1)[1].text, 'started, no result');
+  } finally { s.close(); }
+});
