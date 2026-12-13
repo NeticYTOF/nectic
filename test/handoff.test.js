@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb } from '../src/db.js';
+import { createRelay } from '../src/relay.js';
+import { handleEvent } from '../src/handler.js';
+import { isHandoffRequest } from '../src/gates.js';
+
+function setup({ postFails = false, publishFails = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'nectic-handoff-'));
+  const db = openDb(join(dir, 'nectic.db'));
+  const clock = { t: 1000 };
+  const log = [];
+  let n = 0;
+  const config = {
+    ownerUserId: 'U_OWNER', botUserId: 'U_BOT', workspace: 'W1', relaySharedSecret: 's3cr3t',
+    handoffPrefix: 'handoff:', handoffStartedText: 'starting now', handoffExpiredText: 'started, no result',
+    handoffTimeoutMs: 600000, ackText: 'on it', ackTimeoutMs: 300000
+  };
+  const relay = createRelay({
+    db, config,
+    client: {
+      chat: {
+        postMessage: async (m) => { log.push(['post', m]); if (postFails) throw new Error('slack down'); return { ok: true, ts: 'ts-' + (++n) }; },
+        update: async (m) => { log.push(['update', m]); return { ok: true }; }
+      }
+    },
+    rateLimiter: { allowPublish: () => true },
+    publish: async ({ payload }) => { log.push(['publish', payload]); if (publishFails) throw new Error('transport down'); return { latencyMs: 5 }; },
+    now: () => clock.t
+  });
+  return { db, relay, config, log, clock, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+const ask = { user: 'U_OWNER', channel: 'C1', ts: '1.1', text: 'handoff: pull the numbers\nand post them' };
+const ctx = { threadTs: '1.1', handoff: true };
+const reply = (s, id, extra = {}) => s.relay.postReply({ requestId: id, secret: 's3cr3t', ...extra });
+
+test('hand-off posts the started line before publishing, sends the verbatim ask, and keeps the request open', async () => {
+  const s = setup();
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: ctx });
+    assert.equal(result.kind, 'escalation');
+    assert.equal(result.handoff, true);
+    assert.deepEqual(s.log.map(([kind]) => kind), ['post', 'publish']);
+    assert.equal(s.log[0][1].text, 'starting now');
+    assert.equal(s.log[0][1].thread_ts, '1.1');
+    const payload = s.log[1][1];
+    assert.deepEqual(
+      { text: payload.text, channel_id: payload.channel_id, thread_ts: payload.thread_ts, requester: payload.requester, handoff: payload.handoff },
+      { text: ask.text, channel_id: 'C1', thread_ts: '1.1', requester: 'U_OWNER', handoff: true }
+    );
+    const row = s.db.getPingRequest(result.requestId);
+    assert.equal(row.status, 'open');
+    assert.ok(row.handed_off_at);
+  } finally { s.close(); }
+});
+
+test('the result arrives as its own message, leaves the started line alone, and closes the request', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: ask, context: ctx });
+    const out = await reply(s, requestId, { text: 'here are the numbers' });
+    assert.equal(out.kind, 'reply');
+    assert.equal(out.edited, false);
+    assert.equal(s.log.filter(([kind]) => kind === 'update').length, 0);
+    assert.deepEqual(s.log.at(-1), ['post', { channel: 'C1', thread_ts: '1.1', text: 'here are the numbers' }]);
+    assert.equal(s.db.getPingRequest(requestId).status, 'delivered');
+    assert.equal((await reply(s, requestId, { text: 'again' })).kind, 'dropped');
+  } finally { s.close(); }
+});
+
+test('a streamed result also posts as its own message and closes on the final piece', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: ask, context: ctx });
+    assert.equal((await reply(s, requestId, { text: 'part one', sequence: 0, final: false })).kind, 'reply');
+    assert.equal((await reply(s, requestId, { text: 'part two', sequence: 1, final: true })).kind, 'reply');
+    assert.equal(s.log.filter(([kind]) => kind === 'update').length, 0);
+    assert.equal(s.db.getPingRequest(requestId).status, 'delivered');
+  } finally { s.close(); }
+});
+
+test('if the started line cannot be posted nothing is handed off and nothing is left open', async () => {
+  const s = setup({ postFails: true });
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: ctx });
+    assert.deepEqual(result, { kind: 'unavailable', reason: 'handoff_started_line_failed' });
+    assert.equal(s.log.some(([kind]) => kind === 'publish'), false);
+    const [row] = s.db.getStaleOpenPings(Number.MAX_SAFE_INTEGER);
+    assert.equal(row, undefined);
+  } finally { s.close(); }
+});
+
+test('if the publish fails after the started line, the line is corrected instead of left standing', async () => {
+  const s = setup({ publishFails: true });
+  try {
+    const result = await s.relay.publishEscalation({ event: ask, context: ctx });
+    assert.equal(result.reason, 'handoff_publish_failed');
+    assert.deepEqual(s.log.at(-1), ['update', { channel: 'C1', ts: 'ts-1', text: 'started, no result' }]);
+  } finally { s.close(); }
+});
+
+test('a hand-off that never returns is closed out on the hand-off timeout, not the short ack timeout', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: ask, context: ctx });
+    s.clock.t += 300001;
+    await s.relay.expireStale();
+    assert.equal(s.db.getPingRequest(requestId).status, 'open');
+    s.clock.t += 300000;
+    await s.relay.expireStale();
+    assert.equal(s.db.getPingRequest(requestId).status, 'expired');
+    assert.deepEqual(s.log.at(-1), ['update', { channel: 'C1', ts: 'ts-1', text: 'started, no result' }]);
+  } finally { s.close(); }
+});
+
+test('an ordinary escalation is unchanged: ack text, no hand-off flag, result edits the ack', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event: ask, context: { threadTs: '1.1' } });
+    assert.equal(s.log[0][1].text, 'on it');
+    assert.equal('handoff' in s.log[1][1], false);
+    assert.equal((await reply(s, requestId, { text: 'answer' })).edited, true);
+  } finally { s.close(); }
+});
+
+test('hand-off is off without a prefix, owner-only, and the prefix may follow a mention', () => {
+  const on = { ownerUserId: 'U_OWNER', botUserId: 'U_BOT', handoffPrefix: 'handoff:' };
+  assert.equal(isHandoffRequest(ask, { ...on, handoffPrefix: '' }), false);
+  assert.equal(isHandoffRequest(ask, on), true);
+  assert.equal(isHandoffRequest({ ...ask, text: '<@U_BOT>  HANDOFF: x' }, on), true);
+  assert.equal(isHandoffRequest({ ...ask, user: 'U_OTHER' }, on), false);
+  assert.equal(isHandoffRequest({ ...ask, text: 'please handoff: x' }, on), false);
+});
+
+test('the handler marks the context as a hand-off only for the owner, and leaves the text untouched', async () => {
+  const s = setup();
+  try {
+    const seen = [];
+    const deps = { config: s.config, db: s.db, rateLimiter: { allow: () => true },
+      relay: { publishEscalation: async (args) => { seen.push(args); return { kind: 'escalation' }; } } };
+    await handleEvent({ event: { ...ask, ts: '2.1', text: '<@U_BOT> handoff: do it' }, deps });
+    await handleEvent({ event: { ...ask, ts: '2.2', user: 'U_OTHER', text: '<@U_BOT> handoff: do it' }, deps });
+    assert.equal(seen[0].context.handoff, true);
+    assert.equal(seen[0].event.text, '<@U_BOT> handoff: do it');
+    assert.equal('handoff' in seen[1].context, false);
+  } finally { s.close(); }
+});

@@ -61,6 +61,7 @@ export function openDb(file = 'data/nectic.db') {
   if (!columns.includes('message_ts')) db.exec('ALTER TABLE ping_requests ADD COLUMN message_ts TEXT');
   if (!columns.includes('publish_ms')) db.exec('ALTER TABLE ping_requests ADD COLUMN publish_ms INTEGER');
   if (!columns.includes('ack_ts')) db.exec('ALTER TABLE ping_requests ADD COLUMN ack_ts TEXT');
+  if (!columns.includes('handed_off_at')) db.exec('ALTER TABLE ping_requests ADD COLUMN handed_off_at INTEGER');
 
   const stmts = {
     processedGet: db.prepare('SELECT 1 FROM processed WHERE channel_id = ? AND ts = ?'),
@@ -81,6 +82,12 @@ export function openDb(file = 'data/nectic.db') {
     pingExpire: db.prepare("UPDATE ping_requests SET status = 'expired' WHERE request_id = ?"),
     pingStale: db.prepare(`SELECT p.* FROM ping_requests p LEFT JOIN reply_stream s USING(request_id)
       WHERE p.status = 'open' AND p.ack_ts IS NOT NULL AND p.ack_ts != '' AND p.sent_at < ?
+      AND p.handed_off_at IS NULL
+      AND s.request_id IS NULL AND NOT EXISTS
+        (SELECT 1 FROM legacy_reply_claims l WHERE l.request_id = p.request_id)`),
+    pingHandoff: db.prepare('UPDATE ping_requests SET handed_off_at = ? WHERE request_id = ?'),
+    pingStaleHandoff: db.prepare(`SELECT p.* FROM ping_requests p LEFT JOIN reply_stream s USING(request_id)
+      WHERE p.status = 'open' AND p.ack_ts IS NOT NULL AND p.ack_ts != '' AND p.handed_off_at < ?
       AND s.request_id IS NULL AND NOT EXISTS
         (SELECT 1 FROM legacy_reply_claims l WHERE l.request_id = p.request_id)`),
     legacyClaim: db.prepare('INSERT OR IGNORE INTO legacy_reply_claims (request_id) VALUES (?)'),
@@ -161,6 +168,8 @@ export function openDb(file = 'data/nectic.db') {
     markPingDelivered: (requestId, latencyMs) => stmts.pingDone.run(latencyMs, requestId),
     markPingPublished: (requestId, latencyMs) => stmts.pingPublished.run(latencyMs, requestId),
     markAckPosted: (requestId, ackTs) => stmts.pingAck.run(ackTs, requestId),
+    markHandedOff: (requestId, at) => stmts.pingHandoff.run(at, requestId),
+    getStaleHandoffs: (cutoffMs) => stmts.pingStaleHandoff.all(cutoffMs),
     markPingExpired: (requestId) => stmts.pingExpire.run(requestId),
     getStaleOpenPings: (cutoffMs) => stmts.pingStale.all(cutoffMs),
     markMailSeen: (messageId) => stmts.mailSeen.run(messageId, Date.now()).changes > 0

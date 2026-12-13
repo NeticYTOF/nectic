@@ -4,6 +4,7 @@ export const conversations = resource('conversations', [
   define('conversations_list', ['conversations', 'list'], {}, {
     limit: T.INT, cursor: T.STRING, types: T.STRING, exclude_archived: T.BOOL
   }),
+  // Known gap: channels are ids only; there is no name lookup. See docs/known-gaps.md.
   define('conversations_history', ['conversations', 'history'], { channel: T.STRING }, {
     limit: T.INT, oldest: T.STRING, latest: T.STRING, cursor: T.STRING, inclusive: T.BOOL
   }),

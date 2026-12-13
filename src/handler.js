@@ -1,6 +1,7 @@
-import { isAddressedToNectic } from './gates.js';
+import { isAddressedToNectic, isHandoffRequest } from './gates.js';
 
 export async function handleEvent({ event, deps }) {
+  // Known gap: a file-only message has empty text and event.files is not forwarded. See docs/known-gaps.md.
   const text = typeof event.text === 'string' ? event.text : '';
   const userId = typeof event.user === 'string' ? event.user : '';
   const channelId = typeof event.channel === 'string' ? event.channel : '';
@@ -22,6 +23,7 @@ export async function handleEvent({ event, deps }) {
 
   deps.db.trackThread(channelId, threadTs, threadTs);
 
-  const args = { event, context: { threadTs, channelId, workspace: event.team_id || deps.config.workspace } };
+  const handoff = isHandoffRequest(event, deps.config);
+  const args = { event, context: { threadTs, channelId, workspace: event.team_id || deps.config.workspace, ...(handoff ? { handoff: true } : {}) } };
   return deps.coalescer ? deps.coalescer.add(args) : deps.relay.publishEscalation(args);
 }

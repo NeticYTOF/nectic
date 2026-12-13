@@ -86,6 +86,12 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     workerToken: env.WORKER_TOKEN || '',
     // WORKER_REPLY_LOOP=off switches the worker reply loop off without editing code.
     workerReplyLoopEnabled: env.WORKER_REPLY_LOOP !== 'off',
+    // Hand-off is off while HANDOFF_PREFIX is empty. When set, an owner message starting with it
+    // is routed through the normal escalation as a hand-off: a "started" line now, the result later.
+    handoffPrefix: (env.HANDOFF_PREFIX || '').trim(),
+    handoffStartedText: env.HANDOFF_STARTED_TEXT || 'starting on this now. i will post the result here when it is done.',
+    handoffTimeoutMs: Number(env.HANDOFF_TIMEOUT_MS || 1800000),
+    handoffExpiredText: env.HANDOFF_EXPIRED_TEXT || 'this one was started but no result came back, so nothing more to post. ping me again if you still need it.',
     ackTimeoutMs: Number(env.ACK_TIMEOUT_MS || 300000),
     ackText: env.ACK_TEXT || 'on it - thinking it through...',
     ackExpiredText: env.ACK_EXPIRED_TEXT || 'no answer came back for this one, so nothing to post. ping me again if you still need it.'

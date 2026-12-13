@@ -5,7 +5,8 @@ export function buildWorkerPayload(payload) {
     thread_ts: payload.thread_ts,
     requester: payload.requester,
     text: payload.text,
-    ack_ts: payload.ack_ts || ''
+    ack_ts: payload.ack_ts || '',
+    ...(payload.handoff ? { handoff: true } : {})
   };
 }
 

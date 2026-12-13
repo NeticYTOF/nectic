@@ -116,7 +116,8 @@ export function createRelay({
           relocationRoot = response.ts;
         }
       } else {
-        response = sequence === 0 && request.ack_ts
+        // A handed-off request's ack message holds the started line; the result is its own message.
+        response = sequence === 0 && request.ack_ts && !request.handed_off_at
           ? await timedAsync('slack_write_update', () => sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text }))
           : await timedAsync('slack_write_post', () => sequenceClient.chat.postMessage({ channel: request.channel_id, thread_ts: request.thread_ts, text }));
       }
@@ -151,6 +152,7 @@ export function createRelay({
       if (!rateLimiter.allowPublish()) return { kind: 'rate_limited' };
 
       const requestId = randomUUID();
+      const handoff = context.handoff === true;
       const threadTs = context.threadTs;
       const sentAt = now();
       db.createPingRequest({
@@ -169,37 +171,70 @@ export function createRelay({
         channelId: event.channel,
         threadTs,
         requester: event.user,
-        text: event.text
+        text: event.text,
+        handoff
       });
 
       // The ack goes out before the ping leaves the box, on every transport: a
       // responder that answers in under a second must still find the ack message to
       // edit in place, otherwise the thread gets a second bubble.
+      // A hand-off posts its "started" line in this same slot, and it is not optional: if the
+      // line cannot be confirmed in the thread, the work is not handed off, so an ack can never
+      // sit silently while the main agent works.
       let ackTs = '';
       try {
         const ack = await sequenceClient.chat.postMessage({
           channel: event.channel,
           thread_ts: threadTs,
-          text: config.ackText || 'on it - thinking it through...'
+          text: handoff
+            ? config.handoffStartedText || 'starting on this now. i will post the result here when it is done.'
+            : config.ackText || 'on it - thinking it through...'
         });
         ackTs = (ack && ack.ts) || '';
         if (ackTs) db.markAckPosted(requestId, ackTs);
-        log('ack_posted', { request_id: requestId, ms: now() - sentAt, ack_ts: ackTs });
+        log('ack_posted', { request_id: requestId, ms: now() - sentAt, ack_ts: ackTs, handoff });
       } catch {
         log('ack_failed', { request_id: requestId });
       }
+      if (handoff) {
+        if (!ackTs) {
+          db.markPingExpired(requestId);
+          log('handoff_not_started', { request_id: requestId });
+          return { kind: 'unavailable', reason: 'handoff_started_line_failed' };
+        }
+        db.markHandedOff(requestId, now());
+        payload.handoff = true;
+      }
       if (config.pingTransport === 'worker') payload.ack_ts = ackTs;
 
-      const { latencyMs } = await publish({ payload, config, now });
+      let latencyMs;
+      try {
+        ({ latencyMs } = await publish({ payload, config, now }));
+      } catch (error) {
+        if (!handoff) throw error;
+        // The started line is already in the thread. If the work never left, say so instead of leaving it up.
+        db.markPingExpired(requestId);
+        try {
+          await sequenceClient.chat.update({ channel: event.channel, ts: ackTs,
+            text: config.handoffExpiredText || 'this one could not be started, so nothing more to post.' });
+        } catch { log('handoff_unwind_failed', { request_id: requestId }); }
+        log('handoff_publish_failed', { request_id: requestId });
+        return { kind: 'unavailable', reason: 'handoff_publish_failed' };
+      }
       db.markPingPublished(requestId, latencyMs);
       log('ping_published', { request_id: requestId, ms: latencyMs });
 
-      return { kind: 'escalation', requestId, publishMs: latencyMs, ackTs };
+      return { kind: 'escalation', requestId, publishMs: latencyMs, ackTs, ...(handoff ? { handoff: true } : {}) };
     },
 
     async expireStale() {
       const cutoff = now() - (config.ackTimeoutMs || 300000);
-      for (const row of db.getStaleOpenPings(cutoff)) {
+      const handoffCutoff = now() - (config.handoffTimeoutMs || 1800000);
+      const stale = [
+        ...db.getStaleOpenPings(cutoff).map((row) => ({ row, text: config.ackExpiredText })),
+        ...(db.getStaleHandoffs?.(handoffCutoff) || []).map((row) => ({ row, text: config.handoffExpiredText }))
+      ];
+      for (const { row, text } of stale) {
         if (inFlight.has(row.request_id) || db.getReplyStream?.(row.request_id) ||
             db.getPingRequest(row.request_id)?.status !== 'open') continue;
         inFlight.add(row.request_id);
@@ -207,7 +242,7 @@ export function createRelay({
           await sequenceClient.chat.update({
             channel: row.channel_id,
             ts: row.ack_ts,
-            text: config.ackExpiredText || 'no answer came back for this one, so nothing to post.'
+            text: text || 'no answer came back for this one, so nothing to post.'
           });
           db.markPingExpired(row.request_id);
           log('ack_expired', { request_id: row.request_id });
@@ -271,7 +306,7 @@ export function createRelay({
           return { kind: 'dropped', reason: 'empty' };
         }
 
-        const edited = Boolean(request.ack_ts);
+        const edited = Boolean(request.ack_ts) && !request.handed_off_at;
         if (db.claimLegacyReply && !timedSync('db_legacy_claim', () => db.claimLegacyReply(requestId))) {
           return conflict('delivery_unverified');
         }

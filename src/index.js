@@ -82,6 +82,7 @@ if (welcomePlan.kind === 'ready') {
   log('channel_welcome', welcomePlan);
 }
 
+// Known gap: one conversations.replies call per tracked thread, no backoff. See docs/known-gaps.md.
 async function pollTrackedThreads() {
   for (const row of db.getThreads()) {
     if (!row.last_seen_ts) continue;

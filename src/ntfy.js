@@ -1,10 +1,11 @@
-export function buildPingPayload({ requestId, channelId, threadTs, requester, text }) {
+export function buildPingPayload({ requestId, channelId, threadTs, requester, text, handoff = false }) {
   return {
     request_id: requestId,
     channel_id: channelId,
     thread_ts: threadTs,
     requester: requester,
-    text: typeof text === 'string' ? text : ''
+    text: typeof text === 'string' ? text : '',
+    ...(handoff ? { handoff: true } : {})
   };
 }
 
