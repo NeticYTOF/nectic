@@ -65,6 +65,8 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
       perChannel: Number(env.CHANNEL_CALLS_PER_MINUTE || 20),
       perPublish: Number(env.PUBLISH_CALLS_PER_MINUTE || 20)
     }),
+    lazyReplyHistory: env.LAZY_REPLY_HISTORY === 'true',
+    replyTimingEnabled: env.REPLY_TIMING_ENABLED === 'true',
     threadPollMs: Number(env.THREAD_POLL_MS || 30000),
     pingTransport: env.PING_TRANSPORT === 'worker' ? 'worker' : 'ntfy',
     workerUrl: (env.WORKER_URL || '').replace(/\/+$/, ''),

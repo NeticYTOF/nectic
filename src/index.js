@@ -12,6 +12,7 @@ import { handleEvent } from './handler.js';
 import { createReplyServer } from './reply-http.js';
 import { createActionDispatcher } from './actions.js';
 import { createChannelWelcome, welcomeStatus } from './channel-welcome.js';
+import { traceSlackFetch } from './reply-timing.js';
 import { log } from './log.js';
 
 const config = loadConfig();
@@ -25,17 +26,19 @@ const rateLimiter = new RateLimiter({
 const app = new App({
   token: config.slackBotToken,
   appToken: config.slackAppToken,
-  socketMode: true
+  socketMode: true,
+  ...(config.replyTimingEnabled ? { clientOptions: { fetch: traceSlackFetch() } } : {})
 });
 
-const isAckPresent = createAckPresence({ client: app.client });
+const isAckPresent = createAckPresence({ client: app.client, targeted: config.lazyReplyHistory });
 
 const relay = createRelay({
   db,
   config,
   client: app.client,
   sequenceClient: new WebClient(config.slackBotToken, {
-    retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 15000
+    retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 15000,
+    ...(config.replyTimingEnabled ? { fetch: traceSlackFetch() } : {})
   }),
   rateLimiter
 });

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isOwner } from './gates.js';
 import { sameSecret } from './auth.js';
 import { buildPingPayload, publishPing } from './ntfy.js';
+import { replyTiming, timedAsync, timedSync } from './reply-timing.js';
 import { log } from './log.js';
 
 
@@ -21,15 +22,27 @@ export function createRelay({
   const inFlight = new Set();
   const conflict = (reason) => ({ kind: 'conflict', reason });
 
+  async function existingAck({ request, isAckPresent }) {
+    if (!isAckPresent) return true;
+    if (config.lazyReplyHistory && isOwner(request.requester, config.ownerUserId) && /^D[A-Z0-9]+$/.test(request.channel_id)) {
+      // Owner's existing one-to-one DM needs no thread read. Writes stay bound to stored channel/ts.
+      replyTiming('slack_thread_history_skipped');
+      return true;
+    }
+    return timedAsync('slack_thread_history', () => isAckPresent({
+      channelId: request.channel_id, threadTs: request.thread_ts, messageTs: request.ack_ts || request.message_ts
+    }));
+  }
+
   async function postSequence({ request, text, sequence, final, partsIn, isAckPresent, relocate }) {
     if (!Number.isSafeInteger(sequence) || sequence < 0 || typeof final !== 'boolean' ||
         typeof text !== 'string' || text.length === 0 || partsIn !== undefined) {
       return conflict('invalid_sequence');
     }
     const id = request.request_id;
-    const state = db.getReplyStream(id);
+    const state = timedSync('db_stream_lookup', () => db.getReplyStream(id));
     const next = state?.next_sequence ?? 0;
-    let destination = db.getReplyRelocation?.(id);
+    let destination = timedSync('db_relocation_lookup', () => db.getReplyRelocation?.(id));
     if (relocate !== undefined && relocate !== 'owner_dm') return conflict('invalid_relocation');
     if ((relocate !== undefined || destination) && !isOwner(request.requester, config.ownerUserId)) {
       return { kind: 'forbidden', reason: 'relocation_owner_only' };
@@ -47,8 +60,8 @@ export function createRelay({
     );
     if (useDm) {
       if (!destination) {
-        db.startReplyRelocation(id);
-        destination = db.getReplyRelocation(id);
+        timedSync('db_relocation_start', () => db.startReplyRelocation(id));
+        destination = timedSync('db_relocation_lookup', () => db.getReplyRelocation(id));
       }
       const granted = config.botOauthScopes;
       if (!Array.isArray(granted)) return { kind: 'unavailable', reason: 'relocation_scopes_unverified' };
@@ -57,7 +70,7 @@ export function createRelay({
       if (!destination.dm_channel) {
         let opened;
         try {
-          opened = await sequenceClient.conversations.open({ users: config.ownerUserId });
+          opened = await timedAsync('slack_dm_open', () => sequenceClient.conversations.open({ users: config.ownerUserId }));
         } catch (error) {
           return { kind: 'unavailable', reason: error?.data?.error === 'missing_scope'
             ? 'relocation_missing_im_write' : 'relocation_dm_open_failed' };
@@ -69,21 +82,19 @@ export function createRelay({
         if (!opened?.ok || typeof channel !== 'string' || !/^D[A-Z0-9]+$/.test(channel)) {
           return { kind: 'unavailable', reason: 'relocation_dm_open_failed' };
         }
-        db.setReplyRelocationChannel(id, channel);
-        destination = db.getReplyRelocation(id);
+        timedSync('db_relocation_store', () => db.setReplyRelocationChannel(id, channel));
+        destination = timedSync('db_relocation_lookup', () => db.getReplyRelocation(id));
       }
       if (sequence > 0 && !destination.root_ts) return conflict('relocation_root_unverified');
-    } else if (isAckPresent && !(await isAckPresent({
-      channelId: request.channel_id, threadTs: request.thread_ts, messageTs: request.ack_ts || request.message_ts
-    }))) return conflict('stale');
-    if (!db.claimReplySequence(id, sequence, fingerprint, now())) return conflict('sequence_reserved');
+    } else if (!(await existingAck({ request, isAckPresent }))) return conflict('stale');
+    if (!timedSync('db_sequence_claim', () => db.claimReplySequence(id, sequence, fingerprint, now()))) return conflict('sequence_reserved');
 
     let relocationRoot;
     try {
       let response;
       if (useDm) {
-        response = await sequenceClient.chat.postMessage({ channel: destination.dm_channel, text,
-          ...(destination.root_ts ? { thread_ts: destination.root_ts } : {}) });
+        response = await timedAsync('slack_write_post', () => sequenceClient.chat.postMessage({ channel: destination.dm_channel, text,
+          ...(destination.root_ts ? { thread_ts: destination.root_ts } : {}) }));
         if (response?.ok === false && response.error === 'missing_scope') {
           db.releaseReplySequence(id, sequence, fingerprint, now());
           return { kind: 'unavailable', reason: 'relocation_missing_chat_write' };
@@ -96,11 +107,11 @@ export function createRelay({
         }
       } else {
         response = sequence === 0 && request.ack_ts
-          ? await sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text })
-          : await sequenceClient.chat.postMessage({ channel: request.channel_id, thread_ts: request.thread_ts, text });
+          ? await timedAsync('slack_write_update', () => sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text }))
+          : await timedAsync('slack_write_post', () => sequenceClient.chat.postMessage({ channel: request.channel_id, thread_ts: request.thread_ts, text }));
       }
       if (response?.ok === false) throw new Error('Slack response not accepted');
-      db.commitReplySequence(id, sequence, final, now(), relocationRoot);
+      timedSync('db_sequence_commit', () => db.commitReplySequence(id, sequence, final, now(), relocationRoot));
     } catch (error) {
       if (useDm && error?.data?.error === 'missing_scope') {
         db.releaseReplySequence(id, sequence, fingerprint, now());
@@ -112,7 +123,7 @@ export function createRelay({
     }
     if (relocationRoot && request.ack_ts) {
       try {
-        await sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text: 'continued in dm.' });
+        await timedAsync('slack_relocation_ack_update', () => sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text: 'continued in dm.' }));
       } catch {
         log('relocation_ack_update_failed', { request_id: id });
       }
@@ -204,10 +215,12 @@ export function createRelay({
         return { kind: 'dropped', reason: 'from' };
       }
 
-      if (inFlight.has(requestId)) return conflict('reply_in_progress');
+      const busy = inFlight.has(requestId);
+      replyTiming('inflight_check', { blocked: busy });
+      if (busy) return conflict('reply_in_progress');
       inFlight.add(requestId);
       try {
-        const request = typeof requestId === 'string' ? db.getPingRequest(requestId) : null;
+        const request = typeof requestId === 'string' ? timedSync('db_request_lookup', () => db.getPingRequest(requestId)) : null;
         if (request && (sequence !== undefined || final !== undefined || relocate !== undefined)) {
           return await postSequence({ request, text, sequence, final, partsIn, isAckPresent, relocate });
         }
@@ -215,18 +228,14 @@ export function createRelay({
           log('reply_dropped', { request_id: requestId || '', reason: 'request' });
           return { kind: 'dropped', reason: 'request' };
         }
-        if (db.getReplyStream?.(requestId) || db.getReplyRelocation?.(requestId)) return conflict('sequence_required');
+        if (timedSync('db_legacy_state_lookup', () => db.getReplyStream?.(requestId) || db.getReplyRelocation?.(requestId))) return conflict('sequence_required');
 
-        if (messageId && !db.markMailSeen(messageId)) {
+        if (messageId && !timedSync('db_mail_seen', () => db.markMailSeen(messageId))) {
           log('reply_dropped', { request_id: requestId, reason: 'duplicate' });
           return { kind: 'dropped', reason: 'duplicate' };
         }
 
-        if (isAckPresent && !(await isAckPresent({
-          channelId: request.channel_id,
-          threadTs: request.thread_ts,
-          messageTs: request.ack_ts || request.message_ts
-        }))) {
+        if (!(await existingAck({ request, isAckPresent }))) {
           log('reply_dropped', { request_id: requestId, reason: 'stale' });
           return { kind: 'dropped', reason: 'stale' };
         }
@@ -247,23 +256,23 @@ export function createRelay({
         let posted = 0;
         for (const [index, part] of parts.entries()) {
           if (index === 0 && edited) {
-            await client.chat.update({
+            await timedAsync('slack_write_update', () => client.chat.update({
               channel: request.channel_id,
               ts: request.ack_ts,
               text: part
-            });
+            }));
           } else {
-            await client.chat.postMessage({
+            await timedAsync('slack_write_post', () => client.chat.postMessage({
               channel: request.channel_id,
               thread_ts: request.thread_ts,
               text: part
-            });
+            }));
           }
           posted += 1;
         }
 
         const latencyMs = now() - request.sent_at;
-        db.markPingDelivered(requestId, latencyMs);
+        timedSync('db_legacy_commit', () => db.markPingDelivered(requestId, latencyMs));
         log('reply_posted', {
           request_id: requestId,
           ms: latencyMs,

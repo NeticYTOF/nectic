@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { sameSecret } from './auth.js';
+import { replyTiming, setTimingRequest, traceIngress } from './reply-timing.js';
 import { log } from './log.js';
 
 const MAX_BODY_BYTES = 1_000_000;
@@ -27,8 +28,8 @@ function actionStatus(result) {
   return 400;
 }
 
-export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, config }) {
-  return async (req, res) => {
+export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, config, timingEmit }) {
+  const handle = async (req, res) => {
     if (req.method !== 'POST' || (req.url !== '/reply' && req.url !== '/action')) {
       res.writeHead(404);
       res.end();
@@ -43,6 +44,10 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, 
         return;
       }
       const body = await readBody(req);
+      if (!isAction) {
+        setTimingRequest(body.request_id);
+        replyTiming('body_ready');
+      }
 
       if (!isAction) {
         const result = await relay.postReply({
@@ -61,6 +66,7 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, 
           : result.kind === 'conflict' ? 409
             : result.kind === 'forbidden' ? 403
               : result.kind === 'unavailable' ? 503 : 202;
+        replyTiming('relay_done', { status });
         res.writeHead(status);
         res.end(JSON.stringify({ kind: result.kind, reason: result.reason || '' }));
         return;
@@ -83,10 +89,18 @@ export function createReplyHandler({ relay, actionDispatcher, isAckPresent, db, 
         ? { ok: true, data: result.result }
         : { ok: false, error: result.error }));
     } catch {
+      if (!isAction) replyTiming('handler_error');
       log(isAction ? 'action_http_bad_request' : 'reply_http_bad_request', {});
       res.writeHead(400);
       res.end(JSON.stringify({ ok: false, error: { code: 'bad_request', message: 'Malformed request' } }));
     }
+  };
+  return (req, res) => {
+    if (!config?.replyTimingEnabled || req.method !== 'POST' || req.url !== '/reply') return handle(req, res);
+    return traceIngress(async () => {
+      replyTiming('ingress');
+      try { return await handle(req, res); } finally { replyTiming('handler_exit'); }
+    }, timingEmit);
   };
 }
 
