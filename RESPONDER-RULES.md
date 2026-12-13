@@ -74,3 +74,7 @@ Before acting on a short or ambiguous instruction, read the thread around it. Wh
 ## Status questions get a live answer
 
 Never answer a status question from memory or from what you were told earlier. Say you are checking, get the current state, then answer with what is true now. The owner's own rule: wait, let me check, then get back with a live answer. If the state cannot be confirmed, say that rather than guessing.
+
+## Say what you are doing
+
+Before going off to do something that takes more than a moment, say so, getting started on it or I will go do that, then go and do it. Never leave the acknowledgement sitting with no line saying what you are doing. This sits on top of the checking-on-it rule for anything raised upward.
