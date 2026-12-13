@@ -96,6 +96,10 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     // and no more once the request is this old. The request itself stays open either way.
     maxNotices: Number(env.STILL_RUNNING_MAX_NOTICES || 4),
     noticeWindowMs: Number(env.STILL_RUNNING_WINDOW_MS || 10800000),
+    // A reply stream that opened but never sent its final piece, and whose last piece is older than
+    // this, gets one closing piece marked final. Closes no request on a timer; default 15 minutes.
+    streamIdleMs: Number(env.STREAM_IDLE_CLOSE_MS || 900000),
+    streamClosedText: env.STREAM_CLOSED_TEXT || 'that is where it got to.',
     finalNoticeText: env.STILL_RUNNING_FINAL_TEXT || 'still here. i will stop posting updates, but if the work lands the result will show up in this thread.',
     stillRunningText: env.STILL_RUNNING_TEXT || 'still working on this. the answer will land here when it is done.',
     handoffStillRunningText: env.HANDOFF_STILL_RUNNING_TEXT || 'still working on this. the result will land here when it is done.',

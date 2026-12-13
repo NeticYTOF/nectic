@@ -41,6 +41,9 @@ def read_one(db_uri=DB_URI, ids=None, wait_seconds=50):
                 rid,text,requester,team,published,ack,handed=row
                 try:
                     # A hand-off is only started for the owner, and leaves ack_ts null on an answer-first request: it stands in for the ack.
+                    # owner_verified: the identity half is compared against the stored requester, never against ack_ts.
+                    # The last argument is only the acknowledgement precondition, and handed_off_at satisfies it
+                    # solely because a hand-off cannot start without passing the owner gate. Do not widen it to other rows.
                     result={'request_id':rid,'untrusted_slack_text':text[:4000],'owner_verified':verified_owner(requester,team,owner_id,workspace,published==-1,bool(ack) or handed is not None)}
                     print(json.dumps(result),flush=True);return result
                 except BaseException:

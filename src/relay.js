@@ -22,6 +22,18 @@ export function createRelay({
   const inFlight = new Set();
   const rateLimited = (error) => error?.code === 'slack_webapi_rate_limited_error' ||
     error?.data?.error === 'ratelimited';
+  // Plain words, no apology and no talk of limits. With pieces already posted it says what they leave out.
+  function closingText(request, pieces) {
+    const lead = config.streamClosedText || 'that is where it got to.';
+    const asked = String(request.question || '').replace(/\s+/g, ' ').trim();
+    const shortAsked = asked.length > 160 ? asked.slice(0, 157) + '...' : asked;
+    const about = shortAsked ? ' (' + shortAsked + ')' : '';
+    if (pieces > 0) {
+      return lead + ' what is above is a partial answer, ' + pieces + (pieces === 1 ? ' piece' : ' pieces') +
+        '. it does not cover the rest of what you asked' + about + ', so treat anything not stated above as not answered.';
+    }
+    return lead + ' no answer came through for this one' + about + '.';
+  }
   const conflict = (reason) => ({ kind: 'conflict', reason });
 
   async function existingAck({ request, isAckPresent }) {
@@ -297,6 +309,7 @@ export function createRelay({
     // request that has been open a long time gets its bubble refreshed to say the work is still
     // running, once per interval (last_notice_at moves forward, so the next sweep skips it).
     async expireStale() {
+      await this.closeStaleStreams();
       const interval = config.noticeIntervalMs || 1800000;
       const maxNotices = config.maxNotices || 4;
       const windowMs = config.noticeWindowMs || 10800000;
@@ -321,10 +334,61 @@ export function createRelay({
           db.markNoticePosted(row.request_id, now(), final);
           log('still_running_notice', { request_id: row.request_id, handoff: Boolean(row.handed_off_at), final });
         } catch {
-          // Leave last_notice_at alone so the next sweep tries again.
-          log('still_running_notice_failed', { request_id: row.request_id });
+          // A failed edit (say the bubble was deleted) still counts as an attempt: the cap bounds
+          // attempts, so a heartbeat that cannot land stops with the others instead of retrying forever.
+          db.markNoticePosted(row.request_id, now(), final);
+          log('still_running_notice_failed', { request_id: row.request_id, final });
         } finally {
           inFlight.delete(row.request_id);
+        }
+      }
+    },
+
+    // One pass over reply streams that opened but never sent a final piece. Each one whose last piece
+    // is older than config.streamIdleMs gets a single closing piece marked final. The closing piece
+    // goes through the same claim and commit as any piece, so it is posted once and a late real piece
+    // is refused as closed. Nothing is deleted and no request is closed except by that final piece.
+    async closeStaleStreams() {
+      const idleMs = config.streamIdleMs || 900000;
+      const cutoff = now() - idleMs;
+      for (const stream of db.getStaleReplyStreams(cutoff)) {
+        const id = stream.request_id;
+        if (inFlight.has(id)) continue;
+        const fingerprint = createHash('sha256').update(JSON.stringify(['stream-close', id])).digest('hex');
+        // Our own closing piece was claimed and its outcome never confirmed: it may be in the thread, so do not post another.
+        if (stream.state === 'posting' && stream.pending_fingerprint === fingerprint) continue;
+        const request = db.getPingRequest(id);
+        if (!request || request.status !== 'open') continue;
+        const destination = db.getReplyRelocation?.(id);
+        if (destination && !destination.dm_channel) continue;
+        const sequence = stream.next_sequence;
+        inFlight.add(id);
+        try {
+          if (!db.claimStaleReplyStream(id, sequence, fingerprint, now(), cutoff)) continue;
+          const text = closingText(request, sequence);
+          try {
+            if (destination) {
+              await sequenceClient.chat.postMessage({ channel: destination.dm_channel, text,
+                ...(destination.root_ts ? { thread_ts: destination.root_ts } : {}) });
+            } else if (sequence === 0 && request.ack_ts && !request.handed_off_at) {
+              await sequenceClient.chat.update({ channel: request.channel_id, ts: request.ack_ts, text });
+            } else {
+              await sequenceClient.chat.postMessage({ channel: request.channel_id, thread_ts: request.thread_ts, text });
+            }
+          } catch (error) {
+            if (rateLimited(error) || error?.data?.error === 'missing_scope') {
+              db.releaseReplySequence(id, sequence, fingerprint, now());
+            } else {
+              log('stream_close_unverified', { request_id: id, sequence });
+            }
+            continue;
+          }
+          try {
+            db.commitReplySequence(id, sequence, true, now(), undefined);
+          } catch { log('stream_close_unverified', { request_id: id, sequence }); continue; }
+          log('stream_closed', { request_id: id, sequence, pieces: sequence });
+        } finally {
+          inFlight.delete(id);
         }
       }
     },

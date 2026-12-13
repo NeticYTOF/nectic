@@ -108,6 +108,11 @@ export function openDb(file = 'data/nectic.db') {
       WHERE request_id = ? AND state = 'posting' AND next_sequence = ? AND pending_fingerprint = ?`),
     streamCommit: db.prepare(`UPDATE reply_stream SET state = ?, next_sequence = next_sequence + 1,
       pending_fingerprint = NULL, updated_at = ? WHERE request_id = ? AND state = 'posting' AND next_sequence = ?`),
+    // Streams that never sent a final piece and have been quiet since the cutoff, on a still-open request.
+    streamStale: db.prepare(`SELECT s.* FROM reply_stream s JOIN ping_requests p USING(request_id)
+      WHERE s.state != 'done' AND p.status = 'open' AND s.updated_at < ? ORDER BY s.updated_at, s.request_id`),
+    streamTakeover: db.prepare(`UPDATE reply_stream SET state = 'posting', pending_fingerprint = ?, updated_at = ?
+      WHERE request_id = ? AND next_sequence = ? AND state IN ('ready', 'posting') AND updated_at < ?`),
     welcomeGet: db.prepare('SELECT state FROM channel_welcome WHERE team_id = ? AND channel_id = ? AND user_id = ?'),
     welcomeClaim: db.prepare(`INSERT OR IGNORE INTO channel_welcome (team_id, channel_id, user_id, claimed_at, state)
       VALUES (?, ?, ?, ?, 'posting')`),
@@ -146,6 +151,9 @@ export function openDb(file = 'data/nectic.db') {
       if (!found && sequence === 0) return stmts.streamStart.run(requestId, fingerprint, now).changes === 1;
       return stmts.streamClaim.run(fingerprint, now, requestId, sequence).changes === 1;
     },
+    getStaleReplyStreams: (cutoffMs) => stmts.streamStale.all(cutoffMs),
+    claimStaleReplyStream: (requestId, sequence, fingerprint, now, cutoffMs) =>
+      stmts.streamTakeover.run(fingerprint, now, requestId, sequence, cutoffMs).changes === 1,
     releaseReplySequence: (id, seq, fingerprint, now) => stmts.streamRelease.run(now, id, seq, fingerprint),
     commitReplySequence: (requestId, sequence, final, now, relocationRoot) => {
       db.exec('BEGIN');
