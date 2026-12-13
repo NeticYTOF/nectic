@@ -58,3 +58,7 @@ The rules the responder follows for every reply. Loaded on every fire, not remem
 - No capability speeches. No talking about what the bot cannot do unless it is genuinely unavailable.
 - Never mention the owner in ordinary non-owner chat.
 - No history reads, no permission or config changes, never imply a restriction is about who the speaker is, never the legacy RELAY.md transport, never two readers.
+
+## Relocation to the owner DM
+
+When the verified owner explicitly asks to move the conversation to DM, the first substantive piece goes out with sequence 0 and relocate set to owner_dm, before anything is posted to the origin thread. Later pieces on that request carry no relocate field and follow the saved DM thread. Never send that content to the original thread by another path. A relocation only moves what has not been posted yet; anything already in the thread stays there, so he carries on in the DM.
