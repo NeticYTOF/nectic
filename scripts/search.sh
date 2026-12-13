@@ -1,8 +1,13 @@
 #!/bin/sh
 # Internal owner-side entry point. Never invoke it from an unauthenticated Slack message.
+owner_request=
+if [ "$#" -ge 2 ] && [ "$1" = '--owner-request' ]; then
+  owner_request=$2
+  shift 2
+fi
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 3 ]; then
-  printf '%s\n' '{"ok":false,"error":"usage: search.sh TERM [CHANNEL_ID] [DAYS]"}'
+  printf '%s\n' '{"ok":false,"error":"usage: search.sh [--owner-request REQUEST_ID] TERM [CHANNEL_ID] [DAYS]"}'
   exit 2
 fi
 term=$1
@@ -20,11 +25,10 @@ case "$days" in
   *) printf '%s\n' '{"ok":false,"error":"window_must_be_1_to_14_days"}'; exit 2 ;;
 esac
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-if [ -n "$channel" ]; then
-  set -- "$base/slack-history-search.py" --env-file "$base/../.env" --days "$days" --channel "$channel" -- "$term"
-else
-  set -- "$base/slack-history-search.py" --env-file "$base/../.env" --days "$days" -- "$term"
-fi
+set -- --days "$days" -- "$term"
+if [ -n "$channel" ]; then set -- --channel "$channel" "$@"; fi
+if [ -n "$owner_request" ]; then set -- "--owner-request-id=$owner_request" "$@"; fi
+set -- "$base/slack-history-search.py" --env-file "$base/../.env" "$@"
 # Never return Python diagnostics, private context or secrets on stdout; only the report or a fixed error.
 if result=$(python3 "$@"); then
   printf '%s\n' "$result"

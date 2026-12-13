@@ -18,7 +18,7 @@ class WrapperTest(unittest.TestCase):
             env = {**os.environ, 'PATH': folder + ':' + os.environ['PATH']}
             term = "--looks-like-flag; $(do-not-expand) ' \nnext line"
             out = subprocess.check_output([WRAPPER, term, 'C123', '7'], env=env, text=True)
-            self.assertEqual(json.loads(out)[-6:], ['--days', '7', '--channel', 'C123', '--', term])
+            self.assertEqual(json.loads(out)[-6:], ['--channel', 'C123', '--days', '7', '--', term])
 
     def test_validation_errors_are_json(self):
         for args in ((), ('',), ('term', 'wrong id'), ('term', '', '15')):

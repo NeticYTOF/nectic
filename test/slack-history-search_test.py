@@ -1,4 +1,10 @@
 import importlib.util
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 import unittest
 
@@ -23,11 +29,12 @@ class SearchTest(unittest.TestCase):
                 return {'messages': [{'ts': '19.1', 'text': 'needle'}, {'ts': '0.1', 'text': 'needle'}]}
             return {'messages': [{'ts': '22.1', 'text': 'needle'}, {'ts': '23.2', 'text': 'NeEdLe'}]}
 
-        report = searcher.search(api, 'needle', oldest='10', latest='24')
+        report = searcher.search(api, 'needle', oldest='10', latest='24', include_content=True)
         self.assertEqual(report['hit_count'], 3)
         self.assertEqual([r['ts'] for r in report['hits']], ['23.2', '22.1', '19.1'])
         self.assertEqual(report['hits'][0]['thread_ts'], '22.1')
         self.assertNotIn('text', report['hits'][0])
+        self.assertEqual(report['hits'][0]['excerpt'], 'NeEdLe')
         self.assertTrue(report['membership_complete'])
         self.assertTrue(report['complete_for_top_level_target_window'])
         self.assertFalse(report['complete'])
@@ -50,9 +57,9 @@ class SearchTest(unittest.TestCase):
                 return {'messages': [{'ts': '11.0', 'text': 'hello'}]}
             return {'messages': []}
 
-        report = searcher.search(api, 'hello', oldest='10', latest='24', channel='C2', thread='1.0')
+        report = searcher.search(api, 'hello', oldest='10', latest='24', channel='C2', thread='1.0', include_content=True)
         self.assertEqual(methods, ['users.conversations', 'conversations.replies', 'conversations.history'])
-        self.assertEqual(report['hits'], [{'channel': 'C2', 'ts': '11.0', 'source': 'thread', 'thread_ts': '1.0'}])
+        self.assertEqual(report['hits'], [{'channel': 'C2', 'ts': '11.0', 'source': 'thread', 'thread_ts': '1.0', 'excerpt': 'hello', 'excerpt_truncated': False}])
 
     def test_caps_and_rate_limit_are_not_empty_results(self):
         def api(method, **params):
@@ -93,6 +100,81 @@ class SearchTest(unittest.TestCase):
         report = searcher.search(api, 'needle', oldest='10', latest='24')
         self.assertEqual(report['hit_count'], 2)
         self.assertTrue(report['complete_for_top_level_target_window'])
+
+    def test_loopback_search_excerpt_and_direct_expansion(self):
+        calls = []
+
+        class SlackDouble(BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                args = parse_qs(url.query)
+                calls.append((url.path, args))
+                data = {'ok': True}
+                if self.headers.get('Authorization') != 'Bearer local-test':
+                    data = {'ok': False, 'error': 'invalid_auth'}
+                elif url.path.endswith('/users.conversations'):
+                    data['channels'] = [{'id': 'C1'}]
+                elif url.path.endswith('/conversations.history'):
+                    data['messages'] = [{'ts': '19.5', 'text': 'Needle was in the plan', 'user': 'U1'}]
+                elif url.path.endswith('/conversations.replies'):
+                    if 'cursor' in args:
+                        data['messages'] = [{'ts': '22.0', 'text': 'reply two'}]
+                    else:
+                        data['messages'] = [{'ts': '20.0', 'text': 'reply one'}]
+                        data['response_metadata'] = {'next_cursor': 'next'}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), SlackDouble) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                api = searcher.slack_client('local-test', api_root=f'http://127.0.0.1:{server.server_port}/api/')
+                hidden = searcher.search(api, 'needle', channel='C1', oldest='10', latest='24')
+                self.assertNotIn('excerpt', hidden['hits'][0])
+                shown = searcher.search(api, 'needle', channel='C1', oldest='10', latest='24', include_content=True)
+                self.assertEqual(shown['hits'][0]['excerpt'], 'Needle was in the plan')
+                self.assertEqual(shown['hits'][0]['user_id'], 'U1')
+                target = searcher.search(api, '', channel='C1', oldest='19.5', latest='19.5', fetch=True, include_content=True)
+                self.assertEqual(target['hits'][0]['text'], 'Needle was in the plan')
+                self.assertTrue(target['complete_for_requested_target'])
+                first_call = len(calls)
+                thread = searcher.search(api, '', channel='C1', thread='10.1', oldest='10', latest='24', fetch=True, include_content=True)
+                self.assertEqual([r['text'] for r in thread['hits']], ['reply two', 'reply one'])
+                self.assertTrue(thread['complete_for_requested_target'])
+                self.assertFalse(thread['complete'])
+                self.assertEqual([m for m, _ in calls[first_call:]],
+                                 ['/api/users.conversations', '/api/conversations.replies', '/api/conversations.replies'])
+                capped = searcher.search(api, '', channel='C1', thread='10.1', oldest='10', latest='24', fetch=True,
+                                         include_content=True, thread_calls=1)
+                self.assertTrue(capped['capped'])
+                self.assertFalse(capped['complete_for_requested_target'])
+                self.assertNotIn('needle', str(calls))
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_owner_request_uses_live_sqlite_requester_and_open_status(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'data').mkdir()
+            cfg = root / '.env'
+            cfg.write_text('OWNER_SLACK_USER_ID=U_OWNER\nSLACK_BOT_USER_ID=U_BOT\n')
+            one = '00000000-0000-0000-0000-000000000001'
+            two = '00000000-0000-0000-0000-000000000002'
+            three = '00000000-0000-0000-0000-000000000003'
+            with sqlite3.connect(root / 'data' / 'nectic.db') as db:
+                db.execute('CREATE TABLE ping_requests (request_id TEXT, requester TEXT, status TEXT)')
+                db.executemany('INSERT INTO ping_requests VALUES (?,?,?)',
+                               [(one, 'U_OWNER', 'open'), (two, 'U_OTHER', 'open'), (three, 'U_OWNER', 'delivered')])
+            self.assertTrue(searcher.verify_owner_request(cfg, one))
+            self.assertFalse(searcher.verify_owner_request(cfg, two))
+            self.assertFalse(searcher.verify_owner_request(cfg, three))
+            self.assertFalse(searcher.verify_owner_request(cfg, "' OR 1=1"))
 
 
 if __name__ == '__main__':
