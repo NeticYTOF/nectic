@@ -4,8 +4,8 @@ import { loadConfig } from './config.js';
 import { openDb } from './db.js';
 import { RateLimiter } from './rate-limit.js';
 import { createRelay } from './relay.js';
+import { selectPublish } from './ping-transport.js';
 import { createAckPresence } from './thread.js';
-import { publishWorkerPing } from './worker-publish.js';
 import { startWorkerReplyLoop } from './worker-reply.js';
 import { shouldStartWorkerReplyLoop } from './worker-gate.js';
 import { handleEvent } from './handler.js';
@@ -36,7 +36,7 @@ const boundedSlackClient = () => new WebClient(config.slackBotToken, {
 });
 const isAckPresent = createAckPresence({ client: boundedSlackClient(), targeted: config.lazyReplyHistory });
 const replyClient = boundedSlackClient();
-const relay = createRelay({ db, config, client: app.client, sequenceClient: replyClient, rateLimiter });
+const relay = createRelay({ db, config, client: app.client, sequenceClient: replyClient, rateLimiter, publish: selectPublish(config) });
 if (shouldStartWorkerReplyLoop(config)) {
   startWorkerReplyLoop({ config, relay, isAckPresent });
 } else {
@@ -122,7 +122,7 @@ if (config.emailRelayEnabled) {
 }
 
 await app.start();
-log('nectic_started', { events: 'app_mention,message.im' });
+log('nectic_started', { events: 'app_mention,message.im', transport: config.pingTransport });
 
 function shutdown() {
   clearInterval(pollTimer);

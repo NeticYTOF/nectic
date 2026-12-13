@@ -23,7 +23,18 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
   const required = requireSlack ? [...REQUIRED_CORE, ...REQUIRED_SLACK] : REQUIRED_CORE;
   const missing = required.filter((key) => isPlaceholder(env[key]));
   if (missing.length) throw new Error('Missing or placeholder config keys: ' + missing.join(', '));
-  if (env.PING_TRANSPORT === 'worker' && (isPlaceholder(env.WORKER_URL) || isPlaceholder(env.WORKER_TOKEN))) {
+  // Anything other than these three values used to fall through to ntfy silently,
+  // which is how a typo published Slack text to a public topic. Refuse it instead.
+  const transport = (env.PING_TRANSPORT ?? '').trim();
+  if (transport !== '' && transport !== 'worker' && transport !== 'ntfy' && transport !== 'local') {
+    throw new Error('PING_TRANSPORT must be "worker", "ntfy", "local" or unset, got "' + transport + '"');
+  }
+  if (transport === 'local') {
+    // "local" was never a transport: it fell through to ntfy. Keep existing
+    // deployments starting, but say so, because the value reads like a setting.
+    console.warn('[nectic] PING_TRANSPORT=local is deprecated and selects ntfy; set PING_TRANSPORT=ntfy');
+  }
+  if (transport === 'worker' && (isPlaceholder(env.WORKER_URL) || isPlaceholder(env.WORKER_TOKEN))) {
     throw new Error('PING_TRANSPORT=worker requires WORKER_URL and WORKER_TOKEN');
   }
 
@@ -68,7 +79,7 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
     lazyReplyHistory: env.LAZY_REPLY_HISTORY === 'true',
     replyTimingEnabled: env.REPLY_TIMING_ENABLED === 'true',
     threadPollMs: Number(env.THREAD_POLL_MS || 30000),
-    pingTransport: env.PING_TRANSPORT === 'worker' ? 'worker' : 'ntfy',
+    pingTransport: transport === 'worker' ? 'worker' : 'ntfy',
     workerUrl: (env.WORKER_URL || '').replace(/\/+$/, ''),
     workerToken: env.WORKER_TOKEN || '',
     // WORKER_REPLY_LOOP=off switches the worker reply loop off without editing code.
