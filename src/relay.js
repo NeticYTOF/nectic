@@ -25,7 +25,8 @@ export function createRelay({
   // Plain words, no apology and no talk of limits. With pieces already posted it says what they leave out.
   function closingText(request, pieces) {
     const lead = config.streamClosedText || 'that is where it got to.';
-    const asked = String(request.question || '').replace(/\s+/g, ' ').trim();
+    // Slack mention syntax is removed first so quoting the question cannot ping anyone again; the cut is on the stripped text.
+    const asked = String(request.question || '').replace(/<[@!#][^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
     const shortAsked = asked.length > 160 ? asked.slice(0, 157) + '...' : asked;
     const about = shortAsked ? ' (' + shortAsked + ')' : '';
     if (pieces > 0) {
@@ -356,7 +357,18 @@ export function createRelay({
         if (inFlight.has(id)) continue;
         const fingerprint = createHash('sha256').update(JSON.stringify(['stream-close', id])).digest('hex');
         // Our own closing piece was claimed and its outcome never confirmed: it may be in the thread, so do not post another.
-        if (stream.state === 'posting' && stream.pending_fingerprint === fingerprint) continue;
+        if (stream.state === 'posting' && stream.pending_fingerprint === fingerprint) {
+          // A claim this old will never be confirmed. A duplicate closing line is a smaller harm than a request that can never close.
+          if (now() - stream.updated_at <= 2 * idleMs) continue;
+          const stuck = db.getPingRequest(id);
+          if (!stuck || stuck.status !== 'open') continue;
+          inFlight.add(id);
+          try {
+            db.commitReplySequence(id, stream.next_sequence, true, now(), undefined);
+            log('stream_close_committed_unconfirmed', { request_id: id, sequence: stream.next_sequence });
+          } catch { log('stream_close_unverified', { request_id: id, sequence: stream.next_sequence }); } finally { inFlight.delete(id); }
+          continue;
+        }
         const request = db.getPingRequest(id);
         if (!request || request.status !== 'open') continue;
         const destination = db.getReplyRelocation?.(id);

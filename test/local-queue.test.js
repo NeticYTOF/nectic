@@ -29,11 +29,11 @@ function withDb(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'nectic-queue-'));
   const file = join(dir, 'nectic.db');
   const db = openDb(file);
-  const open = (id, { ack = true, sentAt = Date.now(), handoff = false } = {}) => {
+  const open = (id, { ack = true, sentAt = Date.now(), handoff = false, publishMs = 42 } = {}) => {
     db.createPingRequest({ requestId: id, channelId: 'C1', threadTs: '1.1', messageTs: '1.1', requester: 'U_OWNER', workspace: 'W1', question: 'q', sentAt });
     if (ack) db.markAckPosted(id, 'ack-' + id);
     if (handoff) db.markHandedOff(id, sentAt);
-    db.markPingPublished(id, -1);
+    if (publishMs !== null) db.markPingPublished(id, publishMs);
   };
   try { return fn({ db, file, open }); } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 }
@@ -47,7 +47,7 @@ test('the queue poll never returns a request that already has an answer or one i
     const open = (id) => {
       db.createPingRequest({ requestId: id, channelId: 'C1', threadTs: '1.1', messageTs: '1.1', requester: 'U_OWNER', workspace: 'W1', question: 'q', sentAt: now });
       db.markAckPosted(id, 'ack-' + id);
-      db.markPingPublished(id, -1);
+      db.markPingPublished(id, 42);
     };
     // Ordered by request id, so any answered row would be picked ahead of z-fresh.
     for (const id of ['a-final', 'b-partial', 'c-legacy', 'z-fresh']) open(id);
@@ -115,6 +115,22 @@ test('answer-first: a hand-off with no ack_ts is served, and is owner-verified',
     const got = pollFull(file);
     assert.equal(got.request_id, 'answer-first');
     assert.equal(got.owner_verified, true);
+    assert.equal(poll(file), null);
+  });
+});
+
+test('a row with a real publish latency is served and marked published; one with no real latency is not served', { skip: !py && 'python not available' }, () => {
+  withDb(({ file, open }) => {
+    open('never-published', { publishMs: null, sentAt: 1000 });
+    open('old-sentinel', { publishMs: -1, sentAt: 1500 });
+    open('zero-latency', { publishMs: 0, sentAt: 2000 });
+    open('real-latency', { publishMs: 731, sentAt: 3000 });
+    const first = pollFull(file);
+    assert.equal(first.request_id, 'zero-latency');
+    assert.equal(first.owner_verified, true);
+    const second = pollFull(file);
+    assert.equal(second.request_id, 'real-latency');
+    assert.equal(second.owner_verified, true);
     assert.equal(poll(file), null);
   });
 });

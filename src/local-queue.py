@@ -19,7 +19,7 @@ def pending(db, now):
     # Never hand out a request that already has an answer or one in flight: any reply_stream row
     # (done, or a partial stream still being posted) and any legacy claim (posted, or unverified
     # after a lost response) mean a person may already have been answered. There is no age cutoff: requests no longer expire, so an old open one is still served.
-    return db.execute("SELECT p.request_id,p.question,p.requester,p.workspace,p.publish_ms,p.ack_ts,p.handed_off_at FROM ping_requests p WHERE p.status='open' AND p.publish_ms=-1 AND ((p.ack_ts IS NOT NULL AND p.ack_ts!='') OR p.handed_off_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM reply_stream s WHERE s.request_id=p.request_id) AND NOT EXISTS (SELECT 1 FROM legacy_reply_claims l WHERE l.request_id=p.request_id) AND NOT EXISTS (SELECT 1 FROM reader_claims c WHERE c.request_id=p.request_id AND c.claimed_at>?) ORDER BY p.sent_at,p.request_id LIMIT 1",(now-CLAIM_LEASE_MS,)).fetchone()
+    return db.execute("SELECT p.request_id,p.question,p.requester,p.workspace,p.publish_ms,p.ack_ts,p.handed_off_at FROM ping_requests p WHERE p.status='open' AND p.publish_ms IS NOT NULL AND p.publish_ms>=0 AND ((p.ack_ts IS NOT NULL AND p.ack_ts!='') OR p.handed_off_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM reply_stream s WHERE s.request_id=p.request_id) AND NOT EXISTS (SELECT 1 FROM legacy_reply_claims l WHERE l.request_id=p.request_id) AND NOT EXISTS (SELECT 1 FROM reader_claims c WHERE c.request_id=p.request_id AND c.claimed_at>?) ORDER BY p.sent_at,p.request_id LIMIT 1",(now-CLAIM_LEASE_MS,)).fetchone()
 def claim(db, rid, now):
     # Claim on read, so a request that is stuck behind the reader cannot be handed out again and starve everything newer.
     # Deliberately NOT legacy_reply_claims: a held legacy claim makes postReply refuse the answer (delivery_unverified).
@@ -44,7 +44,7 @@ def read_one(db_uri=DB_URI, ids=None, wait_seconds=50):
                     # owner_verified: the identity half is compared against the stored requester, never against ack_ts.
                     # The last argument is only the acknowledgement precondition, and handed_off_at satisfies it
                     # solely because a hand-off cannot start without passing the owner gate. Do not widen it to other rows.
-                    result={'request_id':rid,'untrusted_slack_text':text[:4000],'owner_verified':verified_owner(requester,team,owner_id,workspace,published==-1,bool(ack) or handed is not None)}
+                    result={'request_id':rid,'untrusted_slack_text':text[:4000],'owner_verified':verified_owner(requester,team,owner_id,workspace,published is not None and published>=0,bool(ack) or handed is not None)}
                     print(json.dumps(result),flush=True);return result
                 except BaseException:
                     release(db,rid);raise

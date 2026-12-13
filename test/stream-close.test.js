@@ -138,3 +138,51 @@ test('the still-running heartbeat stops at the cap even when its edit keeps fail
     assert.equal(s.updated.length, 4);
   } finally { s.close(); }
 });
+
+test('the closing line quotes the question with mentions stripped, and cuts at 160 after stripping', async () => {
+  const s = setup();
+  try {
+    const q = '<@U123ABC> <!channel> <!here> <!everyone> <#C0123|general> <#C0456> ' + 'x'.repeat(150) + ' <@W999>';
+    const { requestId } = await s.relay.publishEscalation({ event: { ...event, text: q }, context: { threadTs: '1.1' } });
+    await piece(s, requestId, 0, false, 'one');
+    s.clock.t += 16 * MIN;
+    await s.relay.closeStaleStreams();
+    const text = s.posted.at(-1).text;
+    assert.doesNotMatch(text, /<[@!#]|U123ABC|W999|channel>|@here|@everyone/);
+    assert.match(text, /\(x{150}\)/);
+    const long = '<@U123ABC> <!channel> ' + 'y'.repeat(200);
+    const second = await s.relay.publishEscalation({ event: { ...event, ts: '2.2', text: long }, context: { threadTs: '2.2' } });
+    await piece(s, second.requestId, 0, false, 'one');
+    s.clock.t += 16 * MIN;
+    await s.relay.closeStaleStreams();
+    assert.match(s.posted.at(-1).text, new RegExp('\\(y{157}\\.\\.\\.\\)'));
+  } finally { s.close(); }
+});
+
+test('a closing piece claimed but never confirmed is committed final without posting once the claim is older than twice the idle threshold', async () => {
+  const s = setup();
+  try {
+    const { requestId } = await s.relay.publishEscalation({ event, context: { threadTs: '1.1' } });
+    await piece(s, requestId, 0, false, 'one');
+    s.clock.t += 16 * MIN;
+    // The closing post goes out but its confirmation is lost: the commit fails and the claim stays.
+    const realCommit = s.db.commitReplySequence;
+    s.db.commitReplySequence = () => { throw new Error('lost'); };
+    await s.relay.closeStaleStreams();
+    s.db.commitReplySequence = realCommit;
+    assert.equal(s.posted.length, 2);
+    assert.equal(s.db.getReplyStream(requestId).state, 'posting');
+    // Still inside twice the threshold: left alone.
+    s.clock.t += 29 * MIN;
+    await s.relay.closeStaleStreams();
+    assert.equal(s.db.getReplyStream(requestId).state, 'posting');
+    // Past it: committed final, nothing posted.
+    s.clock.t += 2 * MIN;
+    await s.relay.closeStaleStreams();
+    assert.equal(s.posted.length, 2);
+    assert.equal(s.db.getReplyStream(requestId).state, 'done');
+    assert.equal(s.db.getPingRequest(requestId).status, 'delivered');
+    await s.relay.closeStaleStreams();
+    assert.equal(s.posted.length, 2);
+  } finally { s.close(); }
+});
