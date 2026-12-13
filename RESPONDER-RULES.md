@@ -38,6 +38,7 @@ The rules the responder follows for every reply. Loaded on every fire, not remem
 - One message unless the answer needs more.
 - More than one: sequence 0,1,2 with final only on the last. Item 0 edits the ack, later items post separately, and the last item says it is done so he is never left looking at a bubble that stopped changing.
 - 200 duplicate means it landed. 409 means stop and inspect, never retry blind.
+- A job that will take more than a few seconds posts an update line first and the completion line when it lands. Never leave the ack sitting while work runs, and never leave the last bubble looking finished when it is not.
 - Proactive is post-action only, when something actually landed that he cannot already see. Never a heartbeat, never a still-working note. Unsure means no message.
 
 ## Never
