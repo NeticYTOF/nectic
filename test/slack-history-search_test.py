@@ -176,6 +176,59 @@ class SearchTest(unittest.TestCase):
             self.assertFalse(searcher.verify_owner_request(cfg, three))
             self.assertFalse(searcher.verify_owner_request(cfg, "' OR 1=1"))
 
+    def test_loopback_pins_and_history_resume_keep_scope_and_bounds(self):
+        calls = []
+        pins_allowed = True
+
+        class SlackDouble(BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                args = parse_qs(url.query)
+                calls.append((url.path, args))
+                if url.path.endswith('/users.conversations'):
+                    data = {'ok': True, 'channels': [{'id': 'C1'}]}
+                elif url.path.endswith('/pins.list'):
+                    data = {'ok': True, 'items': [{'type': 'file'}, {'type': 'message', 'message': {
+                        'text': 'welcome pin', 'ts': '2.0'}}]} if pins_allowed else {'ok': False, 'error': 'missing_scope'}
+                elif 'cursor' in args:
+                    data = {'ok': True, 'messages': [{'text': 'needle', 'ts': '20.0'}]}
+                else:
+                    data = {'ok': True, 'messages': [{'text': 'needle in a plan', 'ts': '22.0'}],
+                            'response_metadata': {'next_cursor': 'next='}}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), SlackDouble) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                api = searcher.slack_client('local-test', api_root=f'http://127.0.0.1:{server.server_port}/api/')
+                base = {'channel': 'C1', 'oldest': '10', 'latest': '24', 'include_content': True}
+                pinned = searcher.search(api, '', pins=True, **base)
+                self.assertEqual([row['text'] for row in pinned['hits']], ['welcome pin'])
+                pins_allowed = False
+                self.assertEqual(searcher.search(api, '', pins=True, **base)['unreachable'][0]['required_scope'], 'pins:read')
+                first = searcher.search(api, 'needle', top_level_only=True, channel_calls=1, **base)
+                self.assertTrue(first['capped'])
+                self.assertEqual(first['searched'][0]['oldest_seen_ts'], '22.0')
+                resume = first['searched'][0]['resume_history']
+                self.assertEqual(resume, {'channel': 'C1', 'oldest': '10', 'latest': '24', 'cursor': 'next='})
+                second = searcher.search(api, 'needle', history_cursor=resume['cursor'], **base)
+                self.assertTrue(second['resumed'])
+                self.assertFalse(second['complete_for_top_level_target_window'])
+                self.assertEqual(second['hits'][0]['ts'], '20.0')
+                self.assertEqual(calls[-1][1]['oldest'], ['10'])
+                self.assertEqual(calls[-1][1]['latest'], ['24'])
+                self.assertEqual(calls[-1][1]['cursor'], ['next='])
+                self.assertNotIn('needle', str(calls))
+            finally:
+                server.shutdown()
+                worker.join()
+
 
 if __name__ == '__main__':
     unittest.main()

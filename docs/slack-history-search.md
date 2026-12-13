@@ -25,3 +25,20 @@ The script verifies the saved Slack event requester against the configured owner
 It includes searched channels and page counts, explicit unreachable reasons, membership pagination state, and budget limits hit. `complete_for_top_level_target_window` refers only to top-level history for the requested scope. `complete` is never true: a bot membership sweep is not a workspace-wide search, and thread coverage can be incomplete. Zero hits is not proof of absence. Verify the audience and independently ground any quoted or summarized content before sharing it.
 
 Offline regression tests: `python3 test/slack-history-search_test.py` and `python3 test/slack-history-wrapper_test.py`.
+
+## Date-bounded history and pins
+
+Run these as the existing authorized owner responder, with the actual open owner request ID. Use the new `scripts/history-reach.sh` entry point; it does not change or replace any existing local history-fetch helper. All four modes are read-only and membership checked.
+
+```sh
+scripts/history-reach.sh "$request_id" pins C0123456789
+scripts/history-reach.sh "$request_id" range C0123456789 2026-09-01 2026-09-14 12
+scripts/history-reach.sh "$request_id" keyword C0123456789 2026-09-01 2026-09-14 'zine' 12
+scripts/history-reach.sh "$request_id" thread C0123456789 1797155107.282889
+```
+
+Ranges are inclusive Slack timestamps or UTC calendar dates, up to 366 days. The optional page cap for `range` and `keyword` is 1 to 30 (default 5); the existing total-call and deadline caps still apply. Date bounds go to Slack so a known historical window can be read without scanning newer messages. The keyword stays local and covers top-level messages only; use `thread` for replies. This is not indexed Slack search and cannot skip unknown pages. A busy interval can still require more than one bounded call.
+
+On a stop, `searched[].oldest_seen_ts` reports the furthest timestamp seen, and `searched[].resume_history` has the next cursor or fallback `latest` timestamp if Slack gave a usable continuation. Pass the returned channel, oldest, and latest unchanged, using the cursor as the final argument after the page cap if present. A fallback timestamp is inclusive: de-duplicate the boundary by channel and timestamp across calls. A resumed response alone is never reported as complete for the whole range. Report Slack errors or a missing continuation instead of promising coverage.
+
+`pins` lists pinned message text, even if the message is outside the normal lookback. It requires the bot's `pins:read` scope; if Slack reports `missing_scope`, the JSON names `required_scope: pins:read`. It excludes pinned files and legacy file comments. The ordinary owner-request, private-delivery and untrusted-content rules still apply to every result.

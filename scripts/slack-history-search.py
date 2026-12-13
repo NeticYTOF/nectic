@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A bounded, read-only literal search of chats this Slack bot belongs to."""
 import argparse
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -49,8 +50,8 @@ def slack_client(token, *, api_root='https://slack.com/api/'):
 
 
 def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32,
-           channel_calls=5, thread_calls=2, max_seconds=20, fetch=False, include_content=False):
-    if fetch and not (channel and include_content):
+           channel_calls=5, thread_calls=2, max_seconds=20, fetch=False, include_content=False, pins=False, history_cursor=None, top_level_only=False):
+    if (fetch or pins or history_cursor or top_level_only) and not (channel and include_content):
         raise ValueError('fetch requires a channel and content access')
     deadline = time.monotonic() + max_seconds
     report = {'window': {'oldest': oldest, 'latest': latest}, 'calls': 0, 'capped': False,
@@ -59,6 +60,10 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
               'coverage_limitations': ['Only memberships visible to this bot; non-member channels are outside this search.',
                                        'Replies under parents older than the window are not discovered automatically.']}
     needle = term.casefold()
+    if history_cursor or top_level_only:
+        report['coverage_limitations'].append('History cursor covers top-level messages only. Use a known thread ID for replies.')
+    if pins:
+        report['coverage_limitations'] = ['Only messages pinned in the selected channel are returned; files and legacy file comments are excluded.']
     if fetch:
         report['coverage_limitations'] = ['Targeted fetch only; this is not a workspace search.',
                                           'A channel range fetch reads top-level history; fetch a known parent thread for replies.']
@@ -90,7 +95,7 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
             raise
 
     def paging(method, key, limit, **params):
-        cursors = set()
+        cursors = {params['cursor']} if params.get('cursor') else set()
         while True:
             page = call(method, limit=limit, **params)
             rows = page.get(key)
@@ -101,24 +106,28 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
             if not isinstance(cursor, str):
                 raise SlackFailure('invalid_pagination')
             cursor = cursor.strip()
-            yield rows, bool(cursor or page.get('has_more'))
+            continuation = None
             if cursor:
                 if cursor in cursors:
+                    yield rows, True, None
                     raise SlackFailure('repeated_cursor')
-                cursors.add(cursor)
-                params['cursor'] = cursor
+                continuation = {'cursor': cursor, **({'latest': params['latest']} if 'latest' in params else {})}
             elif page.get('has_more') and method == 'conversations.history' and rows:
-                # Slack history also supports time pagination when no cursor is offered.
                 next_latest = rows[-1].get('ts', '')
                 try:
-                    if not low <= Decimal(next_latest) < Decimal(params['latest']):
-                        raise SlackFailure('invalid_time_pagination')
+                    if low <= Decimal(next_latest) < Decimal(params['latest']):
+                        continuation = {'latest': next_latest}
                 except (InvalidOperation, TypeError):
-                    raise SlackFailure('invalid_time_pagination') from None
+                    pass
+            yield rows, bool(cursor or page.get('has_more')), continuation
+            if cursor:
+                cursors.add(cursor)
+                params['cursor'] = cursor
+            elif continuation:
                 params.pop('cursor', None)
-                params['latest'] = next_latest  # include this boundary once more; hits are deduplicated by ts
+                params['latest'] = continuation['latest']
             elif page.get('has_more'):
-                raise SlackFailure('missing_pagination_cursor')
+                raise SlackFailure('missing_or_invalid_continuation')
             else:
                 return
 
@@ -128,7 +137,7 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
             if not isinstance(ts, str) or not isinstance(text, str):
                 continue
             try:
-                in_window = low <= Decimal(ts) <= high
+                in_window = pins or low <= Decimal(ts) <= high
             except InvalidOperation:
                 continue
             folded = text.casefold()
@@ -141,7 +150,7 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
                 item['thread_ts'] = thread_ts
             if include_content and isinstance(message.get('user'), str):
                 item['user_id'] = message['user']
-            if fetch:
+            if fetch or pins:
                 item.update(text=text[:4000], text_truncated=len(text) > 4000)
             elif include_content:
                 # Casefold can expand some Unicode characters; map the match offset back to the original text.
@@ -159,7 +168,7 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
 
     members = {}
     try:
-        for page, more in paging('users.conversations', 'channels', 100,
+        for page, more, _ in paging('users.conversations', 'channels', 100,
                                  types='public_channel,private_channel,im,mpim', exclude_archived='false'):
             members.update((c['id'], c) for c in page if isinstance(c.get('id'), str))
         report['membership_complete'] = True
@@ -171,9 +180,32 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
     if channel and channel not in members:
         unreachable('not_in_bot_memberships' if report['membership_complete'] else 'membership_not_verified', channel=channel)
     targets = [channel] if channel in members else list(members) if not channel else []
-    report['mode'] = 'fetch' if fetch else 'search'
+    report['mode'] = 'pins' if pins else 'fetch' if fetch else 'search'
     report['memberships_seen'] = len(members)
     report['target_channels'] = len(targets)
+    if pins:
+        if targets:
+            try:
+                response = call('pins.list', channel=channel)
+                items = response.get('items')
+                if not isinstance(items, list):
+                    raise SlackFailure('invalid_response')
+                report['searched'].append({'channel': channel, 'pins': len(items)})
+                pinned_messages = [item['message'] for item in items if isinstance(item, dict) and
+                                   item.get('type') == 'message' and isinstance(item.get('message'), dict)]
+                if len(pinned_messages) > 100:
+                    cap('pin_result_cap', channel=channel)
+                match(pinned_messages[:100], channel, 'pin')
+            except SearchStop as error:
+                cap(str(error), channel=channel, phase='pins')
+            except SlackFailure as error:
+                reason = 'missing_scope' if str(error) == 'missing_scope' else str(error)
+                unreachable(reason, channel=channel, phase='pins',
+                            **({'required_scope': 'pins:read'} if reason == 'missing_scope' else {}))
+        report['hits'] = sorted(found.values(), key=lambda item: Decimal(item['ts']), reverse=True)
+        report['hit_count'] = len(report['hits'])
+        report['complete_for_requested_target'] = bool(report['searched'] and not report['unreachable'] and not report['capped'])
+        return report
     bounds = {'oldest': oldest, 'latest': latest, 'inclusive': 'true'}
     for cid in targets:
         if halted:
@@ -187,7 +219,9 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
         threads = dict.fromkeys([thread] if thread else [])
         remaining = channel_calls
         # With an explicit thread, fetch it first so busy history cannot consume its budget.
-        if fetch:
+        if history_cursor or top_level_only:
+            phases = ('history',)
+        elif fetch:
             phases = ('replies',) if thread else ('history',)
         else:
             phases = ('replies', 'history') if thread else ('history', 'replies')
@@ -200,13 +234,20 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
                     finished = False
                     cap('per_channel_call_cap' if remaining <= 0 else 'thread_call_cap', **place)
                     break
-                params = {'channel': cid, **bounds, **({'ts': parent} if parent else {})}
+                params = {'channel': cid, **bounds, **({'ts': parent} if parent else {}),
+                          **({'cursor': history_cursor} if history_cursor and not parent else {})}
                 try:
-                    for messages, more in paging('conversations.' + mode, 'messages', 15, **params):
+                    for messages, more, continuation in paging('conversations.' + mode, 'messages', 15, **params):
                         remaining -= 1
                         use['thread_pages' if parent else 'history_pages'] += 1
                         match(messages, cid, 'thread' if parent else 'history', parent)
                         if not parent:
+                            stamps = [m['ts'] for m in messages if isinstance(m.get('ts'), str) and re.fullmatch(r'\d+(?:\.\d+)?', m['ts'])]
+                            if stamps:
+                                prior = use.get('oldest_seen_ts')
+                                use['oldest_seen_ts'] = min(stamps + ([prior] if prior else []), key=Decimal)
+                            use['resume_history'] = ({'channel': cid, 'oldest': oldest, **continuation}
+                                                     if continuation else None)
                             for message in messages:
                                 if message.get('reply_count', 0) and isinstance(message.get('ts'), str):
                                     threads.setdefault(message['ts'], None)
@@ -234,13 +275,14 @@ def search(api, term, *, oldest, latest, channel=None, thread=None, max_calls=32
         report['searched'].append(use)
     report['hits'] = sorted(found.values(), key=lambda item: Decimal(item['ts']), reverse=True)
     report['hit_count'] = len(report['hits'])
+    report['resumed'] = bool(history_cursor)
     # This helper intentionally cannot promise workspace-wide completeness, even without errors or caps.
-    report['complete_for_top_level_target_window'] = (report['membership_complete'] and bool(targets) and len(targets) == len(report['searched']) and
+    report['complete_for_top_level_target_window'] = (not history_cursor and report['membership_complete'] and bool(targets) and len(targets) == len(report['searched']) and
                                                        all(c['history_complete'] for c in report['searched']))
     if fetch:
         finished_key = 'discovered_threads_complete' if thread else 'history_complete'
         report['complete_for_requested_target'] = (
-            bool(report['searched']) and not report['capped'] and not report['unreachable'] and
+            bool(report['searched']) and not history_cursor and not report['capped'] and not report['unreachable'] and
             all(c[finished_key] for c in report['searched'])
         )
     return report
@@ -280,31 +322,52 @@ def main():
     parser.add_argument('term', nargs='?', help='literal case-insensitive substring; child processes are not invoked')
     parser.add_argument('--days', default=3, type=bounded_int(1, 14))
     parser.add_argument('--owner-request-id', help='existing authenticated Slack request; required to return message content')
+    parser.add_argument('--pins', action='store_true', help='read message pins in a verified bot membership')
+    parser.add_argument('--history-cursor', help='resume exactly from the prior history cursor')
+    parser.add_argument('--top-level-only', action='store_true', help='search only top-level history')
     parser.add_argument('--fetch', action='store_true', help='fetch a known channel range or thread, without a search term')
-    parser.add_argument('--oldest', help='inclusive Slack timestamp, fetch only')
-    parser.add_argument('--latest', help='inclusive Slack timestamp, fetch only')
+    parser.add_argument('--oldest', help='inclusive Slack timestamp or YYYY-MM-DD UTC, owner only')
+    parser.add_argument('--latest', help='inclusive Slack timestamp or YYYY-MM-DD UTC, owner only')
     parser.add_argument('--channel', help='limit to one confirmed bot membership by ID')
     parser.add_argument('--thread-ts', help='prioritize this known thread when --channel is given')
     parser.add_argument('--max-calls', default=32, type=bounded_int(2, 40))
-    parser.add_argument('--channel-calls', default=5, type=bounded_int(1, 10))
+    parser.add_argument('--channel-calls', default=5, type=bounded_int(1, 30))
     parser.add_argument('--thread-calls', default=2, type=bounded_int(1, 5))
     parser.add_argument('--max-seconds', default=20, type=bounded_int(3, 45))
     parser.add_argument('--env-file', type=Path, help='optional existing env file; it is read as data, not sourced')
     args = parser.parse_args()
-    if args.fetch:
+    if args.pins:
+        if args.fetch or args.term is not None or not args.channel or args.oldest or args.latest or args.thread_ts or args.history_cursor or args.top_level_only:
+            parser.error('pins requires only a channel and an owner request')
+    elif args.fetch:
         if args.term is not None or not args.channel or (not args.thread_ts and not (args.oldest and args.latest)):
             parser.error('fetch requires channel and either thread-ts or both oldest and latest; no term')
-    elif args.oldest is not None or args.latest is not None or not args.term or not args.term.strip() or len(args.term) > 200:
+    elif not args.term or not args.term.strip() or len(args.term) > 200:
         parser.error('search requires a literal term of 1 to 200 characters')
-    if any(value is not None and not re.fullmatch(r'\d{8,12}(?:\.\d{1,6})?', value) for value in (args.oldest, args.latest)):
-        parser.error('oldest and latest must be Slack timestamps')
+    if args.channel and not re.fullmatch(r'[A-Z0-9]{2,64}', args.channel):
+        parser.error('invalid channel id')
+    def timestamp(value, end):
+        if value is None or re.fullmatch(r'\d{8,12}(?:\.\d{1,6})?', value):
+            return value
+        try:
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                raise ValueError
+            seconds = int(datetime.combine(date.fromisoformat(value), datetime.min.time(), timezone.utc).timestamp())
+            return f'{seconds + 86399}.999999' if end else f'{seconds}.000000'
+        except (ValueError, OverflowError):
+            parser.error('dates must be YYYY-MM-DD UTC or Slack timestamps')
+    args.oldest, args.latest = timestamp(args.oldest, False), timestamp(args.latest, True)
     if (args.oldest is None) != (args.latest is None):
         parser.error('oldest and latest must be supplied together')
-    if args.oldest is not None and not Decimal(0) <= Decimal(args.latest) - Decimal(args.oldest) <= 14 * 86400:
-        parser.error('fetch range must be ordered and at most 14 days')
+    if args.oldest is not None and not Decimal(0) <= Decimal(args.latest) - Decimal(args.oldest) <= 366 * 86400:
+        parser.error('range must be ordered and at most 366 days')
     if args.thread_ts and (not args.channel or not re.fullmatch(r'\d{8,12}\.\d{1,6}', args.thread_ts)):
         parser.error('--thread-ts requires --channel and a Slack timestamp')
-    if args.fetch or args.owner_request_id:
+    if args.history_cursor and (not args.channel or not args.oldest or args.thread_ts or len(args.history_cursor) > 2048 or not re.fullmatch(r'[A-Za-z0-9_+/=.-]+', args.history_cursor)):
+        parser.error('history cursor requires the same channel and explicit bounds, without a thread')
+    if args.top_level_only and (not args.channel or args.thread_ts):
+        parser.error('top-level-only requires one channel, without a thread')
+    if args.fetch or args.pins or args.oldest or args.history_cursor or args.top_level_only or args.owner_request_id:
         if not verify_owner_request(args.env_file, args.owner_request_id or ''):
             print(json.dumps({'ok': False, 'error': 'open_owner_request_required'}))
             return
@@ -324,7 +387,8 @@ def main():
                     latest=args.latest or f'{now}.999999', channel=args.channel, thread=args.thread_ts,
                     max_calls=args.max_calls, channel_calls=args.channel_calls,
                     thread_calls=args.thread_calls, max_seconds=args.max_seconds, fetch=args.fetch,
-                    include_content=bool(args.owner_request_id))
+                    include_content=bool(args.owner_request_id), pins=args.pins,
+                    history_cursor=args.history_cursor, top_level_only=args.top_level_only)
     print(json.dumps(report, ensure_ascii=True))
 
 
