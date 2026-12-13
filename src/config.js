@@ -41,7 +41,8 @@ export function loadConfig(env = process.env, { requireSlack = true } = {}) {
       teamId: env.SLACK_WELCOME_TEAM_ID || '',
       channelId: env.SLACK_WELCOME_CHANNEL_ID || '',
       fileId: env.SLACK_WELCOME_FILE_ID || '',
-      text: env.SLACK_WELCOME_TEXT || ''
+      text: env.SLACK_WELCOME_TEXT || '',
+      rsvpUrl: env.SLACK_WELCOME_RSVP_URL || ''
     }),
     ntfyTopic: env.NTFY_TOPIC,
     ntfyUrl: env.NTFY_URL || 'https://ntfy.sh',

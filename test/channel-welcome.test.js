@@ -7,7 +7,7 @@ import { WebClient } from '@slack/web-api';
 import { createChannelWelcome, welcomeStatus } from '../src/channel-welcome.js';
 
 const config = { botUserId: 'UBOT', botOauthScopes: ['channels:read', 'chat:write', 'files:read'], welcome: {
-  enabled: true, teamId: 'TEXAMPLE', channelId: 'CWELCOME', fileId: 'FZINE', text: 'Welcome to the example channel.'
+  enabled: true, teamId: 'TEXAMPLE', channelId: 'CWELCOME', fileId: 'FZINE', text: 'Welcome <!channel> :wave:\nRSVP NOW!!\nRead the zine :book:', rsvpUrl: 'https://example.test/signup'
 } };
 const request = { body: { team_id: 'TEXAMPLE' }, event: { type: 'member_joined_channel', channel: 'CWELCOME', user: 'UNEW' } };
 const fixtureFile = { ok: true, file: { id: 'FZINE', mimetype: 'application/pdf', channels: ['CWELCOME'],
@@ -54,7 +54,11 @@ test('loopback: one ephemeral only to the new user, existing file link, duplicat
   assert.equal(sends[0][0], '/api/chat.postEphemeral');
   assert.equal(sends[0][1].channel, 'CWELCOME');
   assert.equal(sends[0][1].user, 'UNEW');
-  assert.match(sends[0][1].blocks, /fixture\.slack\.com/);
+  const body = JSON.parse(sends[0][1].blocks)[0].text;
+  assert.equal(body.verbatim, true);
+  assert.equal(body.text, 'Welcome &lt;!channel&gt; :wave:\n<https://example.test/signup|RSVP NOW!!>\n' +
+    '<https://fixture.slack.com/files/UOWNER/FZINE/example.pdf|Read the zine> :book:');
+  assert.equal(sends[0][1].link_names, 'false');
   assert.equal(s.db.getChannelWelcome('TEXAMPLE', 'CWELCOME', 'UNEW').state, 'accepted');
   assert.equal((await s.welcome({ ...request, event: { ...request.event, user: 'UANOTHER' } })).kind, 'accepted');
 });

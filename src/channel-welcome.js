@@ -1,10 +1,35 @@
 const prefixId = (id, prefixes) => typeof id === 'string' && new RegExp(`^[${prefixes}][A-Z0-9]+$`).test(id);
 
+function safeRsvp(raw) {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:' && !url.username && !url.password && !/[<>|]/.test(url.href)) return url.href;
+  } catch {}
+  return null;
+}
+
+const escapeSlack = (text) => text.replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
+
+function welcomeBody(plan, zineUrl) {
+  let hasZineLink = false;
+  const rsvp = safeRsvp(plan.rsvpUrl);
+  const text = escapeSlack(plan.text).replace(/RSVP NOW!!|Read the zine/gi, (label) => {
+    if (label.toLowerCase() === 'read the zine') {
+      hasZineLink = true;
+      return `<${zineUrl}|${label}>`;
+    }
+    return rsvp ? `<${rsvp}|${label}>` : label;
+  });
+  return hasZineLink ? text : `${text}\n\n<${zineUrl}|Read the zine>`;
+}
+
 export function welcomeStatus(config) {
   const plan = config.welcome;
   if (!plan?.enabled) return { kind: 'disabled' };
   if (!prefixId(plan.teamId, 'T') || !prefixId(plan.channelId, 'C') || !prefixId(plan.fileId, 'F') ||
-      typeof plan.text !== 'string' || !plan.text.trim() || plan.text.length > 2500) {
+      typeof plan.text !== 'string' || !plan.text.trim() || plan.text.length > 2500 ||
+      (plan.rsvpUrl && !safeRsvp(plan.rsvpUrl))) {
     return { kind: 'unavailable', reason: 'welcome_config_invalid' };
   }
   if (!Array.isArray(config.botOauthScopes)) return { kind: 'unavailable', reason: 'scopes_unverified' };
@@ -22,7 +47,7 @@ function checkedFileLink(response, fileId, channelId) {
   try {
     const url = new URL(file.permalink);
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.slack.com') || url.username || url.password ||
-        !url.pathname.split('/').includes(fileId) || /[<>|]/.test(url.href)) return null;
+        !url.pathname.split('/').includes(fileId) || url.href.length > 1000 || /[<>|]/.test(url.href)) return null;
     return url.href;
   } catch {
     return null;
@@ -55,13 +80,12 @@ export function createChannelWelcome({ config, client, db, now = Date.now }) {
     if (!url) return { kind: 'unavailable', reason: 'zine_file_not_verified_in_channel' };
     if (!db.claimChannelWelcome(...key, now())) return { kind: 'duplicate', reason: 'claimed' };
     try {
+      const body = welcomeBody(plan, url);
+      // Set explicit manual links and suppress Slack's automatic mention/channel parsing.
+      const blocks = body.length <= 3000 ? [{ type: 'section', text: { type: 'mrkdwn', text: body, verbatim: true } }] : [];
       const response = await client.chat.postEphemeral({
-        channel: plan.channelId, user: event.user,
-        text: 'Welcome. Open this message to read the welcome and zine.',
-        blocks: [
-          { type: 'section', text: { type: 'plain_text', text: plan.text, emoji: false } },
-          { type: 'section', text: { type: 'mrkdwn', text: `<${url}|Read the zine>` } }
-        ]
+        channel: plan.channelId, user: event.user, text: body, link_names: false, parse: 'none',
+        ...(blocks.length ? { blocks } : {})
       });
       if (response?.error === 'missing_scope') {
         db.releaseChannelWelcome(...key);
